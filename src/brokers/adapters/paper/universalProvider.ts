@@ -16,6 +16,8 @@ import type {
   SymbolInfo,
   Unsubscribe,
 } from '@luxalgo/vela';
+import { timeframeToMs, isTickTimeframe, parseTickCount, isRangeTimeframe } from '../../../utils/timeframe';
+import { isForexPair } from '../../../utils/symbol';
 
 export interface MarketSymbolSpec {
   ticker: string;
@@ -77,8 +79,18 @@ export function cleanMarketTicker(ticker: string): string {
 
 export class UniversalMarketDataProvider implements DataProvider {
   private lastBars = new Map<string, OHLCV>();
+  private readonly MAX_LAST_BARS = 150;
   private activeSubscriptions = new Map<string, { timer: any; callbacks: Set<(b: OHLCV) => void> }>();
   private quoteCallbacks = new Set<(quote: { symbol: string; bid: number; ask: number; time: number }) => void>();
+  private catalogByTicker = new Map<string, MarketSymbolSpec>(CATALOG_SYMBOLS.map((s) => [s.ticker, s]));
+
+  private setLastBar(key: string, bar: OHLCV): void {
+    if (this.lastBars.size >= this.MAX_LAST_BARS && !this.lastBars.has(key)) {
+      const oldest = this.lastBars.keys().next().value;
+      if (oldest !== undefined) this.lastBars.delete(oldest);
+    }
+    this.lastBars.set(key, bar);
+  }
 
   public onLiveQuote(cb: (quote: { symbol: string; bid: number; ask: number; time: number }) => void): () => void {
     this.quoteCallbacks.add(cb);
@@ -101,7 +113,7 @@ export class UniversalMarketDataProvider implements DataProvider {
 
   public async getSymbolInfo(ticker: string): Promise<SymbolInfo | undefined> {
     const clean = cleanMarketTicker(ticker);
-    const found = CATALOG_SYMBOLS.find((s) => s.ticker === clean);
+    const found = this.catalogByTicker.get(clean);
     if (found) {
       return {
         ticker: found.ticker,
@@ -117,7 +129,7 @@ export class UniversalMarketDataProvider implements DataProvider {
       };
     }
 
-    const isForex = clean.length === 6 && (clean.endsWith('USD') || clean.endsWith('JPY') || clean.startsWith('EUR'));
+    const isForex = isForexPair(clean);
     const isJpy = clean.endsWith('JPY');
 
     return {
@@ -137,12 +149,18 @@ export class UniversalMarketDataProvider implements DataProvider {
   public async getBars(ticker: string, timeframe: string, _range: BarRange): Promise<OHLCV[]> {
     const clean = cleanMarketTicker(ticker);
     try {
-      const res = await fetch(`/api/market/bars?symbol=${encodeURIComponent(clean)}&timeframe=${encodeURIComponent(timeframe)}`);
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8000);
+      const res = await fetch(
+        `/api/market/bars?symbol=${encodeURIComponent(clean)}&timeframe=${encodeURIComponent(timeframe)}`,
+        { signal: controller.signal },
+      );
+      clearTimeout(timeout);
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data.bars) && data.bars.length > 0) {
           const bars: OHLCV[] = data.bars;
-          this.lastBars.set(clean, bars[bars.length - 1]);
+          this.setLastBar(clean, bars[bars.length - 1]);
           return bars;
         }
       }
@@ -153,22 +171,11 @@ export class UniversalMarketDataProvider implements DataProvider {
     // Default synthetic bars
     const now = Date.now();
     const bars: OHLCV[] = [];
-    const base = clean.includes('JPY') ? 150.0 : clean.includes('USD') && clean.length === 6 ? 1.085 : 100.0;
-    const tfUpper = String(timeframe || '').toUpperCase();
-    let stepMs = 15 * 60 * 1000;
-    let barVolume = 100;
-
-    if (tfUpper.endsWith('T')) {
-      const ticks = parseInt(tfUpper, 10) || 100;
-      stepMs = Math.max(1000, Math.round(ticks * 80));
-      barVolume = ticks;
-    } else if (tfUpper.endsWith('R')) {
-      stepMs = 10000;
-    } else if (tfUpper.endsWith('S')) {
-      stepMs = (parseInt(tfUpper, 10) || 15) * 1000;
-    } else {
-      stepMs = (parseInt(timeframe, 10) || 15) * 60_000;
-    }
+    const base = clean.includes('JPY') ? 150.0 : isForexPair(clean) ? 1.085 : 100.0;
+    const isTick = isTickTimeframe(timeframe);
+    const tickCount = parseTickCount(timeframe);
+    const stepMs = timeframeToMs(timeframe);
+    const barVolume = isTick ? tickCount : 100;
 
     for (let i = 100; i >= 0; i--) {
       const time = now - i * stepMs;
@@ -181,7 +188,7 @@ export class UniversalMarketDataProvider implements DataProvider {
         volume: barVolume,
       });
     }
-    this.lastBars.set(clean, bars[bars.length - 1]);
+    this.setLastBar(clean, bars[bars.length - 1]);
     return bars;
   }
 
@@ -202,29 +209,27 @@ export class UniversalMarketDataProvider implements DataProvider {
       };
       this.activeSubscriptions.set(key, sub);
 
-      const tfUpper = String(timeframe || '').toUpperCase();
-      const targetTicks = tfUpper.endsWith('T') ? parseInt(tfUpper, 10) || 100 : 0;
+      const targetTicks = parseTickCount(timeframe);
       const isTickChart = targetTicks > 0;
-      const targetRange = tfUpper.endsWith('R') ? parseInt(tfUpper, 10) || 10 : 0;
-      const isRangeChart = targetRange > 0;
-      const barDurationMs = tfUpper.endsWith('S')
-        ? (parseInt(tfUpper, 10) || 15) * 1000
-        : (parseInt(timeframe, 10) || 1) * 60_000;
+      const isRangeChart = isRangeTimeframe(timeframe);
+      const targetRange = isRangeChart ? parseInt(String(timeframe), 10) || 10 : 0;
+      const barDurationMs = timeframeToMs(timeframe);
 
       let currentTicksInBar = 0;
 
       // Start live tick interval for this symbol
       sub.timer = setInterval(() => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
         let last = this.lastBars.get(clean);
         if (!last) return;
 
-        const spec = CATALOG_SYMBOLS.find((s) => s.ticker === clean);
+        const spec = this.catalogByTicker.get(clean);
         const digits = spec ? spec.digits : clean.includes('JPY') ? 3 : 5;
         const tickStep = 1 / Math.pow(10, digits);
 
-        // Random micro tick (-1, 0, +1)
+        // Random micro tick (-1, 0, +1), floored at tickStep so price never drops <= 0
         const delta = (Math.floor(Math.random() * 3) - 1) * tickStep * 1.5;
-        const newClose = Number((last.close + delta).toFixed(digits));
+        const newClose = Math.max(tickStep, Number((last.close + delta).toFixed(digits)));
 
         let isNewBar = false;
         let barTime = last.time;
@@ -266,7 +271,7 @@ export class UniversalMarketDataProvider implements DataProvider {
           volume: isNewBar ? 1 : (last.volume || 0) + 1,
         };
 
-        this.lastBars.set(clean, updated);
+        this.setLastBar(clean, updated);
 
         // Notify Vela chart
         const s = this.activeSubscriptions.get(key);
@@ -296,10 +301,19 @@ export class UniversalMarketDataProvider implements DataProvider {
 
     return () => {
       sub?.callbacks.delete(onBar);
-      if (sub && sub.callbacks.size === 0) {
+        if (sub && sub.callbacks.size === 0) {
         clearInterval(sub.timer);
         this.activeSubscriptions.delete(key);
       }
     };
+  }
+
+  public destroy(): void {
+    for (const sub of this.activeSubscriptions.values()) {
+      clearInterval(sub.timer);
+    }
+    this.activeSubscriptions.clear();
+    this.lastBars.clear();
+    this.quoteCallbacks.clear();
   }
 }

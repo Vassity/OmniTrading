@@ -9,7 +9,8 @@
  * Licensed under the MIT License.
  */
 
-import type { BrokerAdapter, BrokerAccount, Position, OrderRequest, OrderResult, ModifyPositionRequest } from './types';
+import type { BrokerAdapter, BrokerAccount, OrderHistoryEntry, Position, OrderRequest, OrderResult, ModifyPositionRequest } from './types';
+import { readJsonStorage, writeJsonStorage, isPlainObject } from '../utils/storage';
 import { PaperTradingAdapter } from './adapters/paper/adapter';
 import { CTraderAdapter } from './adapters/ctrader/adapter';
 import { IBKRAdapter } from './adapters/ibkr/adapter';
@@ -31,6 +32,9 @@ export class BrokerRegistry {
   private activeAdapterId: string = 'paper';
   private activeAccount: BrokerAccount | null = null;
   private listeners = new Set<() => void>();
+  private positionCallbacks = new Set<(positions: Position[]) => void>();
+  private activePosUnsub: (() => void) | null = null;
+  private selectionEpoch = 0;
 
   public static getInstance(): BrokerRegistry {
     if (!BrokerRegistry.instance) {
@@ -77,15 +81,31 @@ export class BrokerRegistry {
     return this.adapters.get(this.activeAdapterId) || this.adapters.get('paper')!;
   }
 
+  private rebindPositionListeners(): void {
+    try { this.activePosUnsub?.(); } catch { /* ignore */ }
+    this.activePosUnsub = null;
+    if (this.positionCallbacks.size === 0) return;
+    const adapter = this.getActiveAdapter();
+    if (adapter && typeof adapter.onPositionChange === 'function') {
+      this.activePosUnsub = adapter.onPositionChange((positions) => {
+        for (const cb of this.positionCallbacks) {
+          try { cb(positions); } catch (err) { console.error('[omni-broker] position listener error:', err); }
+        }
+      });
+    }
+  }
+
   public async setActiveAdapter(id: string): Promise<void> {
     if (!this.adapters.has(id)) {
       throw new Error(`Broker adapter '${id}' is not registered.`);
     }
+    this.selectionEpoch++;
     if (this.activeAdapterId !== id) {
       this.activeAccount = null;
     }
     this.activeAdapterId = id;
     this.savePreferences();
+    this.rebindPositionListeners();
     this.notify();
   }
 
@@ -99,59 +119,65 @@ export class BrokerRegistry {
   }
 
   public async restoreSavedConnection(): Promise<void> {
+    const startEpoch = this.selectionEpoch;
     const prefs = this.loadPreferences();
     const adapter = this.getActiveAdapter();
     if (prefs.activeAccountId && adapter.id !== 'paper') {
       try {
         const accounts = await adapter.getAccounts();
+        if (this.selectionEpoch !== startEpoch) return;
         const found = accounts.find((a) => a.id === prefs.activeAccountId || a.handle === prefs.activeAccountId);
         if (found) {
-          this.activeAccount = await adapter.selectAccount(found.id);
+          const selected = await adapter.selectAccount(found.id);
+          if (this.selectionEpoch !== startEpoch) return;
+          this.activeAccount = selected;
+          this.rebindPositionListeners();
           this.notify();
           return;
         }
       } catch {
         /* fallback cleanly to paper trading if saved session is unavailable */
       }
+      if (this.selectionEpoch !== startEpoch) return;
       this.activeAdapterId = 'paper';
       this.activeAccount = null;
       this.savePreferences();
+      this.rebindPositionListeners();
       this.notify();
     } else if (prefs.activeAccountId && adapter.id === 'paper') {
       try {
-        this.activeAccount = await adapter.selectAccount(prefs.activeAccountId);
+        const selected = await adapter.selectAccount(prefs.activeAccountId);
+        if (this.selectionEpoch !== startEpoch) return;
+        this.activeAccount = selected;
       } catch {
         this.activeAccount = adapter.getActiveAccount();
       }
+      this.rebindPositionListeners();
     }
   }
 
   public setActiveAccount(account: BrokerAccount | null): void {
+    this.selectionEpoch++;
     this.activeAccount = account;
     this.savePreferences();
+    this.rebindPositionListeners();
     this.notify();
   }
 
   public loadPreferences(): BrokerPreferences {
-    try {
-      const raw = localStorage.getItem(PREFS_KEY);
-      if (raw) return JSON.parse(raw);
-    } catch {
-      /* ignore */
-    }
-    return { activeBrokerId: 'paper' };
+    return readJsonStorage<BrokerPreferences>(
+      PREFS_KEY,
+      { activeBrokerId: 'paper' },
+      (val): val is BrokerPreferences => isPlainObject(val) && typeof val.activeBrokerId === 'string',
+    );
   }
 
   public savePreferences(): void {
-    try {
-      const prefs: BrokerPreferences = {
-        activeBrokerId: this.activeAdapterId,
-        activeAccountId: this.activeAccount?.id,
-      };
-      localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
-    } catch {
-      /* ignore */
-    }
+    const prefs: BrokerPreferences = {
+      activeBrokerId: this.activeAdapterId,
+      activeAccountId: this.activeAccount?.id,
+    };
+    writeJsonStorage(PREFS_KEY, prefs);
   }
 
   public async getPositions(): Promise<Position[]> {
@@ -162,7 +188,7 @@ export class BrokerRegistry {
     return [];
   }
 
-  public async getOrdersHistory(): Promise<any[]> {
+  public async getOrdersHistory(): Promise<OrderHistoryEntry[]> {
     const adapter = this.getActiveAdapter();
     if (adapter && typeof adapter.getOrdersHistory === 'function') {
       return adapter.getOrdersHistory();
@@ -203,18 +229,24 @@ export class BrokerRegistry {
       this.notify();
     } else {
       const positions = await this.getPositions();
-      for (const p of positions) {
-        await this.closePosition(p.id);
-      }
+      await Promise.allSettled(positions.map((p) => this.closePosition(p.id)));
+      this.notify();
     }
   }
 
   public onPositionChange(cb: (positions: Position[]) => void): () => void {
-    const adapter = this.getActiveAdapter();
-    if (adapter && typeof adapter.onPositionChange === 'function') {
-      return adapter.onPositionChange(cb);
+    const wasEmpty = this.positionCallbacks.size === 0;
+    this.positionCallbacks.add(cb);
+    if (wasEmpty) {
+      this.rebindPositionListeners();
     }
-    return () => {};
+    return () => {
+      this.positionCallbacks.delete(cb);
+      if (this.positionCallbacks.size === 0 && this.activePosUnsub) {
+        try { this.activePosUnsub(); } catch { /* ignore */ }
+        this.activePosUnsub = null;
+      }
+    };
   }
 
   public subscribe(cb: () => void): () => void {

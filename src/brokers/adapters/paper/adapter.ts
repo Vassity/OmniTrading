@@ -17,18 +17,23 @@ import type {
   SymbolSpec,
   OrderRequest,
   OrderResult,
+  OrderHistoryEntry,
   Position,
   ModifyPositionRequest,
   BrokerEnvironment,
 } from '../../types';
-import { UniversalMarketDataProvider, CATALOG_SYMBOLS } from './universalProvider';
+import { UniversalMarketDataProvider, CATALOG_SYMBOLS, type MarketSymbolSpec } from './universalProvider';
+import { normalizeSymbol, symbolsMatch, inferLotSize, isForexPair, quoteToUsdFactor, roundVolumeToStep } from '../../../utils/symbol';
+import { readJsonStorage, writeJsonStorage, isPlainObject } from '../../../utils/storage';
 
 const STORAGE_KEY = 'omni-paper-trading-accounts-v2';
+const MAX_HISTORY_ENTRIES = 500;
+const CATALOG_BY_TICKER = new Map<string, MarketSymbolSpec>(CATALOG_SYMBOLS.map((s) => [s.ticker, s]));
 
 interface AccountState {
   balance: number;
   positions: Position[];
-  ordersHistory: any[];
+  ordersHistory: OrderHistoryEntry[];
 }
 
 interface MultiAccountPaperState {
@@ -111,59 +116,70 @@ export class PaperTradingAdapter implements BrokerAdapter {
   private currentQuotes = new Map<string, { bid: number; ask: number; time: number }>();
   private quoteSubscribers = new Map<string, Set<(q: any) => void>>();
   private positionSubscribers = new Set<(positions: Position[]) => void>();
+  private closingIds = new Set<string>();
+  private syncTimer: number | null = null;
+  private saveTimer: number | null = null;
+  private listenerAbort: AbortController | null = null;
+  private unsubProviderQuote: (() => void) | null = null;
 
   constructor() {
     this.state = this.loadState();
     this.dataProvider = new UniversalMarketDataProvider();
 
     // Connect data provider live ticks to internal paper engine
-    this.dataProvider.onLiveQuote((q) => {
+    this.unsubProviderQuote = this.dataProvider.onLiveQuote((q) => {
       this.updateLivePrice(q.symbol, q.bid, q.ask);
     });
 
-    // Listen for market price ticks from window events (dispatched by data feeds and Vela)
     if (typeof window !== 'undefined') {
-      const handleTick = (e: any) => {
-        const detail = e.detail;
+      this.listenerAbort = new AbortController();
+      const { signal } = this.listenerAbort;
+      const handleTick = (e: Event) => {
+        const detail = (e as CustomEvent).detail;
         if (!detail || !detail.symbol) return;
         const price = Number(detail.price || detail.bid || detail.ask || 0);
-        if (price <= 0) return;
+        if (!Number.isFinite(price) || price <= 0) return;
         const bid = Number(detail.bid) > 0 ? Number(detail.bid) : price;
         const ask = Number(detail.ask) > 0 ? Number(detail.ask) : price;
         this.updateLivePrice(detail.symbol, bid, ask);
       };
-      window.addEventListener('omni:price-tick', handleTick);
-      window.addEventListener('vela:price-tick', handleTick);
+      window.addEventListener('omni:price-tick', handleTick, { signal });
+      window.addEventListener('vela:price-tick', handleTick, { signal });
+      window.addEventListener('beforeunload', () => this.flushSaveState(), { signal });
 
       // Continuous active position sync (skips work when no positions open or tab hidden)
-      setInterval(() => {
+      this.syncTimer = window.setInterval(() => {
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
         const accState = this.getActiveAccountState();
         if (!accState.positions || accState.positions.length === 0) return;
         const ws = (window as any).workspace;
         for (const pos of accState.positions) {
+          // Only poll workspace fallback if current quote is missing or stale (>1.5s)
+          const existingQ = this.currentQuotes.get(normalizeSymbol(pos.symbol));
+          if (existingQ && Date.now() - existingQ.time < 1500) continue;
+
           let foundPrice: number | null = null;
           if (ws?.cells) {
             for (const cell of ws.cells()) {
-              if (this.symbolMatches(cell.symbol, pos.symbol)) {
+              if (symbolsMatch(cell.symbol, pos.symbol)) {
                 const chart = cell.chart;
                 const renderer = (chart as any)?.rendererPort ?? (chart as any)?.orchestrator?.renderer ?? (chart as any)?.renderer;
                 const readout = renderer?.dataWindowReadout?.() ?? chart?.dataWindowReadout?.();
                 const p = Number(readout?.ohlc?.close);
-                if (p && !isNaN(p) && p > 0) {
+                if (Number.isFinite(p) && p > 0) {
                   foundPrice = p;
                   break;
                 }
                 const bars = renderer?.bars ?? renderer?.scene?.bars ?? (chart as any)?.data?.bars;
                 if (Array.isArray(bars) && bars.length > 0) {
                   const bClose = Number(bars[bars.length - 1]?.close);
-                  if (bClose && !isNaN(bClose) && bClose > 0) {
+                  if (Number.isFinite(bClose) && bClose > 0) {
                     foundPrice = bClose;
                     break;
                   }
                 }
                 const cross = Number((cell as any)._lastCrossPrice);
-                if (cross && !isNaN(cross) && cross > 0) {
+                if (Number.isFinite(cross) && cross > 0) {
                   foundPrice = cross;
                   break;
                 }
@@ -171,8 +187,7 @@ export class PaperTradingAdapter implements BrokerAdapter {
             }
           }
           if (!foundPrice) {
-            const clean = pos.symbol.toUpperCase().replace(/^[^:]+:/, '').replace(/[^A-Z0-9]/g, '');
-            foundPrice = this.dataProvider.getLastPrice(clean);
+            foundPrice = this.dataProvider.getLastPrice(normalizeSymbol(pos.symbol));
           }
           if (foundPrice && foundPrice > 0) {
             const spread = foundPrice * 0.00015;
@@ -184,12 +199,13 @@ export class PaperTradingAdapter implements BrokerAdapter {
   }
 
   private loadState(): MultiAccountPaperState {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) return JSON.parse(raw);
-    } catch {
-      /* ignore */
-    }
+    const parsed = readJsonStorage<MultiAccountPaperState | null>(
+      STORAGE_KEY,
+      null,
+      (val): val is MultiAccountPaperState =>
+        isPlainObject(val) && typeof val.activeAccountId === 'string' && isPlainObject(val.accounts),
+    );
+    if (parsed) return parsed;
 
     const initialAccounts: Record<string, AccountState> = {};
     for (const acc of DEFAULT_ACCOUNTS_DEF) {
@@ -206,11 +222,34 @@ export class PaperTradingAdapter implements BrokerAdapter {
     };
   }
 
+  private flushSaveState(): void {
+    if (this.saveTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    writeJsonStorage(STORAGE_KEY, this.state);
+  }
+
+  private scheduleSaveState(): void {
+    if (typeof window === 'undefined') {
+      writeJsonStorage(STORAGE_KEY, this.state);
+      return;
+    }
+    if (this.saveTimer !== null) return;
+    this.saveTimer = window.setTimeout(() => {
+      this.saveTimer = null;
+      writeJsonStorage(STORAGE_KEY, this.state);
+    }, 1000);
+  }
+
   private saveState(): void {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
-    } catch {
-      /* ignore */
+    this.flushSaveState();
+  }
+
+  private recordHistory(accState: AccountState, entry: OrderHistoryEntry): void {
+    accState.ordersHistory.unshift(entry);
+    if (accState.ordersHistory.length > MAX_HISTORY_ENTRIES) {
+      accState.ordersHistory.length = MAX_HISTORY_ENTRIES;
     }
   }
 
@@ -228,12 +267,36 @@ export class PaperTradingAdapter implements BrokerAdapter {
     return acc;
   }
 
-  public async connect(_credentials: Record<string, any>, _env: BrokerEnvironment): Promise<void> {
+  public async connect(credentials: Record<string, any>, _env: BrokerEnvironment): Promise<void> {
+    if (credentials?.startingBalance !== undefined) {
+      const parsed = Number(credentials.startingBalance);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        const acc = this.getActiveAccountState();
+        if (acc.positions.length === 0) {
+          acc.balance = parsed;
+          this.saveState();
+        }
+      }
+    }
     this.connected = true;
   }
 
   public async disconnect(): Promise<void> {
     this.connected = false;
+    this.flushSaveState();
+  }
+
+  public destroy(): void {
+    this.flushSaveState();
+    if (this.syncTimer !== null && typeof window !== 'undefined') {
+      window.clearInterval(this.syncTimer);
+      this.syncTimer = null;
+    }
+    this.listenerAbort?.abort();
+    this.listenerAbort = null;
+    this.unsubProviderQuote?.();
+    this.unsubProviderQuote = null;
+    this.dataProvider.destroy();
   }
 
   public isConnected(): boolean {
@@ -317,8 +380,8 @@ export class PaperTradingAdapter implements BrokerAdapter {
   }
 
   public async getSymbolSpec(symbol: string): Promise<SymbolSpec> {
-    const cleanSym = symbol.toUpperCase().replace(/[^A-Z0-9]/g, '');
-    const found = CATALOG_SYMBOLS.find((s) => s.ticker === cleanSym);
+    const cleanSym = normalizeSymbol(symbol);
+    const found = CATALOG_BY_TICKER.get(cleanSym);
 
     if (found) {
       return {
@@ -333,9 +396,7 @@ export class PaperTradingAdapter implements BrokerAdapter {
       };
     }
 
-    const isForex =
-      cleanSym.length === 6 &&
-      (cleanSym.endsWith('USD') || cleanSym.startsWith('EUR') || cleanSym.startsWith('GBP'));
+    const isForex = isForexPair(cleanSym);
     const isJpy = cleanSym.endsWith('JPY');
 
     if (isForex) {
@@ -365,66 +426,81 @@ export class PaperTradingAdapter implements BrokerAdapter {
   }
 
   public async placeOrder(order: OrderRequest): Promise<OrderResult> {
+    if (!Number.isFinite(order.volume) || order.volume <= 0) {
+      return { success: false, error: 'Order volume must be a finite number greater than 0.' };
+    }
+    if (order.type && order.type !== 'market') {
+      return {
+        success: false,
+        error: `${order.type.toUpperCase()} orders are not supported in Paper Trading yet — use Market orders.`,
+      };
+    }
+
     const sym = order.symbol.toUpperCase();
     const spec = await this.getSymbolSpec(sym);
+    const cleanSym = normalizeSymbol(sym);
 
-    const cleanSym = sym.toUpperCase().replace(/[^A-Z0-9]/g, '');
-    let defaultP = order.price && order.price > 0 ? order.price : 0;
-    if (!defaultP || defaultP <= 0) {
-      const q = this.currentQuotes.get(sym) || this.currentQuotes.get(cleanSym);
-      if (q && q.bid > 0) {
-        defaultP = order.side === 'buy' ? q.ask : q.bid;
-      }
+    const volume = roundVolumeToStep(order.volume, spec.stepVolume, spec.minVolume, spec.maxVolume);
+    if (volume <= 0 || volume < spec.minVolume) {
+      return { success: false, error: `Order volume must be at least ${spec.minVolume} for ${cleanSym}.` };
     }
-    if (!defaultP || defaultP <= 0) {
-      const lastP = this.dataProvider.getLastPrice(cleanSym);
-      if (lastP && lastP > 0) {
-        defaultP = lastP;
-      }
+    if (order.volume > spec.maxVolume) {
+      return { success: false, error: `Order volume (${order.volume}) exceeds max limit of ${spec.maxVolume}.` };
     }
-    if (!defaultP || defaultP <= 0) {
-      if (cleanSym.includes('BTC')) {
-        defaultP = 65000.0;
-      } else if (cleanSym.includes('ETH')) {
-        defaultP = 3400.0;
-      } else if (cleanSym.includes('SOL')) {
-        defaultP = 180.0;
-      } else if (cleanSym.includes('XRP')) {
-        defaultP = 0.55;
-      } else if (cleanSym.includes('DOGE')) {
-        defaultP = 0.15;
-      } else if (cleanSym === 'XAUUSD' || cleanSym.includes('GOLD')) {
-        defaultP = 2720.0;
-      } else if (cleanSym === 'USOIL' || cleanSym.includes('CRUDE') || cleanSym.includes('OIL')) {
-        defaultP = 71.5;
-      } else if (cleanSym.includes('JPY')) {
-        defaultP = 153.5;
-      } else if (cleanSym.length === 6 && (cleanSym.endsWith('USD') || cleanSym.startsWith('EUR') || cleanSym.startsWith('GBP'))) {
-        defaultP = 1.085;
+
+    let quote = this.currentQuotes.get(cleanSym) || this.currentQuotes.get(sym);
+    let fillPrice = typeof order.price === 'number' && Number.isFinite(order.price) && order.price > 0 ? order.price : 0;
+
+    if (!fillPrice) {
+      if (quote && quote.bid > 0) {
+        fillPrice = order.side === 'buy' ? quote.ask : quote.bid;
       } else {
-        defaultP = 100.0;
+        const lastP = this.dataProvider.getLastPrice(cleanSym);
+        if (lastP && lastP > 0) fillPrice = lastP;
       }
     }
 
-    const spread = defaultP * 0.00015;
-    let quote = {
-      bid: Number((defaultP - spread / 2).toFixed(spec.digits)),
-      ask: Number((defaultP + spread / 2).toFixed(spec.digits)),
-      time: Date.now(),
-    };
-    this.currentQuotes.set(sym, quote);
-    this.currentQuotes.set(cleanSym, quote);
+    if (!fillPrice || fillPrice <= 0) {
+      return { success: false, error: `No live market quote available for ${cleanSym}. Open its chart first and try again.` };
+    }
 
-    const fillPrice = order.price && order.price > 0
-      ? order.price
-      : (order.side === 'buy' ? quote.ask : quote.bid);
-    const orderId = `paper-ord-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    if (order.stopLoss !== undefined && order.stopLoss > 0) {
+      if (order.side === 'buy' && order.stopLoss >= fillPrice) {
+        return { success: false, error: 'BUY Stop Loss must be below entry price.' };
+      }
+      if (order.side === 'sell' && order.stopLoss <= fillPrice) {
+        return { success: false, error: 'SELL Stop Loss must be above entry price.' };
+      }
+    }
+    if (order.takeProfit !== undefined && order.takeProfit > 0) {
+      if (order.side === 'buy' && order.takeProfit <= fillPrice) {
+        return { success: false, error: 'BUY Take Profit must be above entry price.' };
+      }
+      if (order.side === 'sell' && order.takeProfit >= fillPrice) {
+        return { success: false, error: 'SELL Take Profit must be below entry price.' };
+      }
+    }
+
+    if (!quote || quote.bid <= 0) {
+      const spread = fillPrice * 0.00015;
+      quote = {
+        bid: Number((fillPrice - spread / 2).toFixed(spec.digits)),
+        ask: Number((fillPrice + spread / 2).toFixed(spec.digits)),
+        time: Date.now(),
+      };
+      this.currentQuotes.set(cleanSym, quote);
+    }
+
+    const orderId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? `paper-ord-${crypto.randomUUID()}`
+        : `paper-ord-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
     const newPosition: Position = {
       id: `pos-${orderId}`,
       symbol: sym,
       side: order.side,
-      volume: order.volume,
+      volume,
       entryPrice: fillPrice,
       currentPrice: fillPrice,
       unrealizedPnL: 0,
@@ -435,15 +511,13 @@ export class PaperTradingAdapter implements BrokerAdapter {
 
     const accState = this.getActiveAccountState();
     accState.positions.push(newPosition);
-    accState.ordersHistory.unshift({
+    this.recordHistory(accState, {
       orderId,
       symbol: sym,
       side: order.side,
       type: order.type || 'market',
-      volume: order.volume,
+      volume,
       fillPrice,
-      stopLoss: order.stopLoss,
-      takeProfit: order.takeProfit,
       time: Date.now(),
       status: 'FILLED',
       action: 'ENTRY',
@@ -459,7 +533,7 @@ export class PaperTradingAdapter implements BrokerAdapter {
             orderId,
             symbol: sym,
             side: order.side,
-            volume: order.volume,
+            volume,
             fillPrice,
             position: newPosition,
           },
@@ -471,7 +545,7 @@ export class PaperTradingAdapter implements BrokerAdapter {
       success: true,
       orderId,
       executionPrice: fillPrice,
-      filledVolume: order.volume,
+      filledVolume: volume,
       message: `Paper ${order.side.toUpperCase()} order executed at ${fillPrice.toFixed(spec.digits)}`,
     };
   }
@@ -489,65 +563,71 @@ export class PaperTradingAdapter implements BrokerAdapter {
   }
 
   public async closePosition(positionId: string, volume?: number): Promise<void> {
-    const accState = this.getActiveAccountState();
-    const idx = accState.positions.findIndex((p) => p.id === positionId);
-    if (idx < 0) throw new Error(`Position ${positionId} not found`);
+    if (this.closingIds.has(positionId)) return;
+    this.closingIds.add(positionId);
+    try {
+      const accState = this.getActiveAccountState();
+      const idx = accState.positions.findIndex((p) => p.id === positionId);
+      if (idx < 0) throw new Error(`Position ${positionId} not found`);
 
-    const pos = accState.positions[idx];
-    const spec = await this.getSymbolSpec(pos.symbol);
-    const quote = this.currentQuotes.get(pos.symbol) || {
-      bid: pos.currentPrice,
-      ask: pos.currentPrice,
-      time: Date.now(),
-    };
+      const pos = accState.positions[idx];
+      const spec = await this.getSymbolSpec(pos.symbol);
+      const cleanSym = normalizeSymbol(pos.symbol);
+      const quote = this.currentQuotes.get(cleanSym) ||
+        this.currentQuotes.get(pos.symbol.toUpperCase()) || {
+          bid: pos.currentPrice,
+          ask: pos.currentPrice,
+          time: Date.now(),
+        };
 
-    const closePrice = pos.side === 'buy' ? quote.bid : quote.ask;
-    const pnlPoints = pos.side === 'buy' ? closePrice - pos.entryPrice : pos.entryPrice - closePrice;
-    const closeVol = volume && volume < pos.volume ? volume : pos.volume;
-    const cleanSym = this.normalizeSymbol(pos.symbol);
-    let realizedPnL = pnlPoints * closeVol * (spec.lotSize || this.getLotSize(cleanSym));
-    if (cleanSym.endsWith('JPY') && closePrice > 0) {
-      realizedPnL = realizedPnL / closePrice;
+      const closePrice = pos.side === 'buy' ? quote.bid : quote.ask;
+      const requested = volume === undefined ? pos.volume : volume;
+      if (!Number.isFinite(requested) || requested <= 0) {
+        throw new Error('Close volume must be greater than 0.');
+      }
+      const isPartial = requested < pos.volume - 1e-12;
+      const closeVol = isPartial
+        ? roundVolumeToStep(requested, spec.stepVolume, spec.stepVolume, pos.volume)
+        : pos.volume;
+      const realizedPnL = this.computePnL(cleanSym, pos.side, pos.entryPrice, closePrice, closeVol, spec.lotSize);
+
+      accState.balance = Number((accState.balance + realizedPnL).toFixed(2));
+
+      this.recordHistory(accState, {
+        orderId: `close-${pos.id}-${Date.now().toString(36)}`,
+        symbol: pos.symbol,
+        side: pos.side === 'buy' ? 'sell' : 'buy',
+        type: 'market',
+        volume: closeVol,
+        fillPrice: closePrice,
+        time: Date.now(),
+        status: 'CLOSED',
+        action: isPartial ? 'PARTIAL EXIT' : 'EXIT',
+        realizedPnL,
+      });
+
+      if (isPartial) {
+        pos.volume = roundVolumeToStep(pos.volume - closeVol, spec.stepVolume, 0, spec.maxVolume);
+        if (pos.volume <= 0) accState.positions.splice(idx, 1);
+      } else {
+        accState.positions.splice(idx, 1);
+      }
+
+      this.saveState();
+      this.notifyPositions();
+    } finally {
+      this.closingIds.delete(positionId);
     }
-    realizedPnL = Number(realizedPnL.toFixed(2));
-
-    accState.balance += realizedPnL;
-
-    accState.ordersHistory.unshift({
-      orderId: `close-${pos.id}-${Date.now().toString(36)}`,
-      symbol: pos.symbol,
-      side: pos.side === 'buy' ? 'sell' : 'buy',
-      type: 'market',
-      volume: closeVol,
-      fillPrice: closePrice,
-      time: Date.now(),
-      status: 'CLOSED',
-      action: 'EXIT',
-      realizedPnL,
-    });
-
-    if (volume && volume < pos.volume) {
-      pos.volume -= volume;
-    } else {
-      accState.positions.splice(idx, 1);
-    }
-
-    this.saveState();
-    this.notifyPositions();
   }
 
   public async closeAllPositions(): Promise<number> {
     const accState = this.getActiveAccountState();
     const positionsToClose = [...accState.positions];
-    let count = 0;
-    for (const p of positionsToClose) {
-      await this.closePosition(p.id);
-      count++;
-    }
-    return count;
+    const results = await Promise.allSettled(positionsToClose.map((p) => this.closePosition(p.id)));
+    return results.filter((r) => r.status === 'fulfilled').length;
   }
 
-  public async getOrdersHistory(): Promise<any[]> {
+  public async getOrdersHistory(): Promise<OrderHistoryEntry[]> {
     const accState = this.getActiveAccountState();
     return [...(accState.ordersHistory || [])];
   }
@@ -556,177 +636,154 @@ export class PaperTradingAdapter implements BrokerAdapter {
     const accState = this.getActiveAccountState();
     const ws = typeof window !== 'undefined' ? (window as any).workspace : null;
 
-    // Refresh current prices & PnL if cached quotes exist or from active charts
+    // Refresh current prices & PnL from normalized quote map or active charts
     for (const pos of accState.positions) {
-      let q = Array.from(this.currentQuotes.entries()).find(([s]) => this.symbolMatches(s, pos.symbol))?.[1];
+      const cleanSym = normalizeSymbol(pos.symbol);
+      let q = this.currentQuotes.get(cleanSym);
 
-      // If quote is missing, stale, or at entry price, attempt fresh price lookup from workspace cell
       if (!q || q.bid <= 0 || (pos.currentPrice === pos.entryPrice && Date.now() - (q.time || 0) > 1500)) {
         if (ws?.cells) {
           for (const cell of ws.cells()) {
-            if (this.symbolMatches(cell.symbol, pos.symbol)) {
+            if (symbolsMatch(cell.symbol, pos.symbol)) {
               const chart = cell.chart;
               const renderer = (chart as any)?.rendererPort ?? (chart as any)?.orchestrator?.renderer ?? (chart as any)?.renderer;
               const readout = renderer?.dataWindowReadout?.() ?? chart?.dataWindowReadout?.();
               let p = Number(readout?.ohlc?.close);
-              if (!p || isNaN(p) || p <= 0) {
+              if (!Number.isFinite(p) || p <= 0) {
                 const bars = renderer?.bars ?? renderer?.scene?.bars ?? (chart as any)?.data?.bars;
                 if (Array.isArray(bars) && bars.length > 0) {
                   p = Number(bars[bars.length - 1]?.close);
                 }
               }
-              if (!p || isNaN(p) || p <= 0) {
+              if (!Number.isFinite(p) || p <= 0) {
                 p = Number((cell as any)._lastCrossPrice);
               }
-              if (p && !isNaN(p) && p > 0) {
+              if (Number.isFinite(p) && p > 0) {
                 const spread = p * 0.00015;
-                q = {
-                  bid: p - spread / 2,
-                  ask: p + spread / 2,
-                  time: Date.now(),
-                };
-                this.currentQuotes.set(pos.symbol.toUpperCase(), q);
+                q = { bid: p - spread / 2, ask: p + spread / 2, time: Date.now() };
+                this.currentQuotes.set(cleanSym, q);
                 break;
               }
             }
           }
         }
         if (!q || q.bid <= 0) {
-          const clean = pos.symbol.toUpperCase().replace(/^[^:]+:/, '').replace(/[^A-Z0-9]/g, '');
-          const lastP = this.dataProvider.getLastPrice(clean);
+          const lastP = this.dataProvider.getLastPrice(cleanSym);
           if (lastP && lastP > 0) {
             const spread = lastP * 0.00015;
-            q = {
-              bid: lastP - spread / 2,
-              ask: lastP + spread / 2,
-              time: Date.now(),
-            };
-            this.currentQuotes.set(pos.symbol.toUpperCase(), q);
+            q = { bid: lastP - spread / 2, ask: lastP + spread / 2, time: Date.now() };
+            this.currentQuotes.set(cleanSym, q);
           }
         }
       }
 
       if (q && q.bid > 0) {
         pos.currentPrice = pos.side === 'buy' ? q.bid : q.ask;
-        const diff = pos.side === 'buy' ? pos.currentPrice - pos.entryPrice : pos.entryPrice - pos.currentPrice;
-        const cleanSym = this.normalizeSymbol(pos.symbol);
-        let pnl = diff * pos.volume * this.getLotSize(cleanSym);
-        if (cleanSym.endsWith('JPY') && pos.currentPrice > 0) pnl = pnl / pos.currentPrice;
-        pos.unrealizedPnL = Number(pnl.toFixed(2));
+        pos.unrealizedPnL = this.computePnL(cleanSym, pos.side, pos.entryPrice, pos.currentPrice, pos.volume);
       }
     }
     return [...accState.positions];
   }
 
   public onQuote(symbol: string, cb: (quote: { bid: number; ask: number; time: number }) => void): () => void {
-    const sym = symbol.toUpperCase();
-    if (!this.quoteSubscribers.has(sym)) {
-      this.quoteSubscribers.set(sym, new Set());
+    const cleanSym = normalizeSymbol(symbol);
+    if (!this.quoteSubscribers.has(cleanSym)) {
+      this.quoteSubscribers.set(cleanSym, new Set());
     }
-    this.quoteSubscribers.get(sym)!.add(cb);
+    this.quoteSubscribers.get(cleanSym)!.add(cb);
 
-    // If we have a cached quote, emit immediately
-    const existing = this.currentQuotes.get(sym);
+    const existing = this.currentQuotes.get(cleanSym);
     if (existing) cb(existing);
 
     return () => {
-      this.quoteSubscribers.get(sym)?.delete(cb);
+      const set = this.quoteSubscribers.get(cleanSym);
+      if (set) {
+        set.delete(cb);
+        if (set.size === 0) this.quoteSubscribers.delete(cleanSym);
+      }
     };
   }
 
   public onPositionChange(cb: (positions: Position[]) => void): () => void {
     this.positionSubscribers.add(cb);
     const accState = this.getActiveAccountState();
-    cb(accState.positions);
+    cb([...accState.positions]);
     return () => {
       this.positionSubscribers.delete(cb);
     };
   }
 
-  private normalizeSymbol(symbol: string): string {
-    return String(symbol || '').toUpperCase().replace(/^[^:]+:/, '').replace(/[^A-Z0-9]/g, '');
-  }
-
   private getLotSize(cleanSym: string): number {
-    const found = CATALOG_SYMBOLS.find((s) => s.ticker === cleanSym);
+    const found = CATALOG_BY_TICKER.get(cleanSym);
     if (found) return found.lotSize;
-    if (cleanSym === 'XAUUSD' || cleanSym === 'GOLD') return 100;
-    if (cleanSym === 'XAGUSD' || cleanSym === 'SILVER') return 5000;
-    if (cleanSym === 'USOIL' || cleanSym === 'BRENT' || cleanSym === 'WTI') return 1000;
-    if (cleanSym === 'NATGAS') return 10000;
-    const isForex =
-      cleanSym.length === 6 &&
-      /^(EUR|GBP|USD|JPY|CHF|CAD|AUD|NZD){2}$/.test(cleanSym);
-    return isForex ? 100000 : 1;
+    return inferLotSize(cleanSym);
   }
 
-  private symbolMatches(a: string, b: string): boolean {
-    const clean = (s: string) => {
-      let str = String(s || '').toUpperCase().trim();
-      if (str.includes(':')) str = str.split(':').pop() || str;
-      return str.replace(/[\/\s_.-]/g, '');
-    };
-    const ca = clean(a);
-    const cb = clean(b);
-    if (!ca || !cb) return false;
-    if (ca === cb) return true;
-    const caNorm = ca.replace(/USDT$/, 'USD');
-    const cbNorm = cb.replace(/USDT$/, 'USD');
-    return caNorm === cbNorm || ca.includes(cb) || cb.includes(ca);
+  private computePnL(
+    cleanSym: string,
+    side: 'buy' | 'sell',
+    entryPrice: number,
+    exitPrice: number,
+    volume: number,
+    lotSizeOverride?: number,
+  ): number {
+    const diff = side === 'buy' ? exitPrice - entryPrice : entryPrice - exitPrice;
+    const lotSize = lotSizeOverride || this.getLotSize(cleanSym);
+    const raw = diff * volume * lotSize;
+    const fxFactor = quoteToUsdFactor(cleanSym, exitPrice);
+    // For USD/USDJPY we know exact USD conversion; for unquoted FX crosses keep raw quote-currency amount
+    const converted = fxFactor !== null ? raw * fxFactor : raw;
+    return Number(converted.toFixed(2));
   }
 
   public updateLivePrice(symbol: string, bid: number, ask?: number): void {
-    const effectiveAsk = ask !== undefined && ask > 0 ? ask : bid;
-    const sym = symbol.toUpperCase();
-    this.currentQuotes.set(sym, { bid, ask: effectiveAsk, time: Date.now() });
+    if (!Number.isFinite(bid) || bid <= 0) return;
+    const effectiveAsk = ask !== undefined && Number.isFinite(ask) && ask > 0 ? ask : bid;
+    const cleanSym = normalizeSymbol(symbol);
+    if (!cleanSym) return;
+
+    const prev = this.currentQuotes.get(cleanSym);
+    const quoteUnchanged = prev && prev.bid === bid && prev.ask === effectiveAsk;
+    this.currentQuotes.set(cleanSym, { bid, ask: effectiveAsk, time: Date.now() });
+    if (quoteUnchanged) return;
 
     const accState = this.getActiveAccountState();
     let changed = false;
     const positionsToClose: string[] = [];
 
     for (const pos of accState.positions) {
-      if (this.symbolMatches(pos.symbol, sym)) {
+      if (symbolsMatch(pos.symbol, cleanSym)) {
         pos.currentPrice = pos.side === 'buy' ? bid : effectiveAsk;
-        const diff = pos.side === 'buy' ? pos.currentPrice - pos.entryPrice : pos.entryPrice - pos.currentPrice;
-        const cleanSym = this.normalizeSymbol(pos.symbol);
-        let pnl = diff * pos.volume * this.getLotSize(cleanSym);
-        if (cleanSym.endsWith('JPY') && pos.currentPrice > 0) {
-          pnl = pnl / pos.currentPrice;
-        }
-        pos.unrealizedPnL = Number(pnl.toFixed(2));
+        pos.unrealizedPnL = this.computePnL(cleanSym, pos.side, pos.entryPrice, pos.currentPrice, pos.volume);
         changed = true;
 
-        // Auto execute Take Profit if reached
         if (typeof pos.takeProfit === 'number' && pos.takeProfit > 0) {
           const tpHit = pos.side === 'buy' ? pos.currentPrice >= pos.takeProfit : pos.currentPrice <= pos.takeProfit;
-          if (tpHit) {
-            positionsToClose.push(pos.id);
-          }
+          if (tpHit && !this.closingIds.has(pos.id)) positionsToClose.push(pos.id);
         }
 
-        // Auto execute Stop Loss if reached
         if (typeof pos.stopLoss === 'number' && pos.stopLoss > 0) {
           const slHit = pos.side === 'buy' ? pos.currentPrice <= pos.stopLoss : pos.currentPrice >= pos.stopLoss;
-          if (slHit) {
-            positionsToClose.push(pos.id);
-          }
+          if (slHit && !this.closingIds.has(pos.id)) positionsToClose.push(pos.id);
         }
       }
     }
 
     if (changed) {
-      this.saveState();
+      this.scheduleSaveState();
       this.notifyPositions();
     }
 
-    // Trigger auto-closes for hit SL / TP
     for (const posId of positionsToClose) {
-      this.closePosition(posId).catch(() => {});
+      this.closePosition(posId).catch((err) => {
+        console.warn('[paper] Auto SL/TP close failed:', err);
+      });
     }
 
-    const subs = this.quoteSubscribers.get(sym);
+    const subs = this.quoteSubscribers.get(cleanSym);
     if (subs) {
-      for (const cb of subs) cb({ bid, ask: effectiveAsk, time: Date.now() });
+      const q = { bid, ask: effectiveAsk, time: Date.now() };
+      for (const cb of subs) cb(q);
     }
   }
 

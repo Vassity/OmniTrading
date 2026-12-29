@@ -120,6 +120,7 @@ export class CtProvider implements DataProvider {
   private infoPromises = new Map<number, Promise<Record<string, unknown>>>();
 
   private live = new Map<string, LiveSubscription>();
+  private liveInitPromises = new Map<string, Promise<LiveSubscription>>();
   private spotRefs = new Map<number, number>();
   private latestBars = new Map<string, OHLCV>();
   private offEvent: (() => void) | null = null;
@@ -255,28 +256,53 @@ export class CtProvider implements DataProvider {
 
       const cachedLast = this.latestBars.get(`${symbol.symbolId}:${targetMs}`);
       if (!sub) {
-        sub = {
-          symbolId: symbol.symbolId,
-          basePeriod: resolved.base.period,
-          targetMs,
-          callbacks: new Set(),
-          current: cachedLast ? { ...cachedLast } : null,
-          lastBucket: cachedLast ? cachedLast.time : null,
-          spotsHeld: false,
-        };
-        this.live.set(key, sub);
-
-        await this.holdSpots(symbol.symbolId);
-        if (cancelled) {
-          this.live.delete(key);
-          this.releaseSpots(symbol.symbolId);
-          return;
+        let initPromise = this.liveInitPromises.get(key);
+        if (!initPromise) {
+          initPromise = (async () => {
+            const created: LiveSubscription = {
+              symbolId: symbol.symbolId,
+              basePeriod: resolved.base.period,
+              targetMs,
+              callbacks: new Set(),
+              current: cachedLast ? { ...cachedLast } : null,
+              lastBucket: cachedLast ? cachedLast.time : null,
+              spotsHeld: false,
+            };
+            this.live.set(key, created);
+            await this.holdSpots(symbol.symbolId);
+            created.spotsHeld = true;
+            await this.client.subscribeTrendbar(
+              this.accountId,
+              symbol.symbolId,
+              resolved.base.period,
+            );
+            return created;
+          })().finally(() => {
+            this.liveInitPromises.delete(key);
+          });
+          this.liveInitPromises.set(key, initPromise);
         }
-        await this.client.subscribeTrendbar(
-          this.accountId,
-          symbol.symbolId,
-          resolved.base.period,
-        );
+        try {
+          sub = await initPromise;
+        } catch (err) {
+          const maybe = this.live.get(key);
+          if (maybe && maybe.callbacks.size === 0) {
+            this.live.delete(key);
+            if (maybe.spotsHeld) this.releaseSpots(maybe.symbolId);
+          }
+          throw err;
+        }
+      }
+
+      if (cancelled) {
+        if (sub.callbacks.size === 0 && this.live.get(key) === sub) {
+          this.live.delete(key);
+          void this.client
+            .unsubscribeTrendbar(this.accountId, sub.symbolId, sub.basePeriod)
+            .catch(() => undefined);
+          if (sub.spotsHeld) this.releaseSpots(sub.symbolId);
+        }
+        return;
       }
 
       sub.callbacks.add(onBar);
@@ -348,6 +374,10 @@ export class CtProvider implements DataProvider {
       this.releaseSpots(live.symbolId);
     }
     this.live.clear();
+    this.liveInitPromises.clear();
+    this.spotRefs.clear();
+    this.latestBars.clear();
+    this.infoCache.clear();
   }
 
   // ---- internals --------------------------------------------------------

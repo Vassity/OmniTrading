@@ -147,16 +147,19 @@ export class AlpacaPaperAdapter implements BrokerAdapter {
   public async placeOrder(order: OrderRequest): Promise<OrderResult> {
     if (!this.connected) throw new Error('Alpaca Paper adapter is not connected.');
 
-    const orderId = `alpaca-ord-${Date.now()}`;
-    const fillPrice = order.price || 150.0;
+    const orderId = `alpaca-example-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const fillPrice = order.price;
+    if (!Number.isFinite(fillPrice) || (fillPrice as number) <= 0) {
+      throw new Error('Standalone example requires an explicit positive order.price');
+    }
 
     this.positions.push({
       id: orderId,
       symbol: order.symbol.toUpperCase(),
       side: order.side,
       volume: order.volume,
-      entryPrice: fillPrice,
-      currentPrice: fillPrice,
+      entryPrice: fillPrice as number,
+      currentPrice: fillPrice as number,
       unrealizedPnL: 0,
       openTime: Date.now(),
     });
@@ -164,9 +167,9 @@ export class AlpacaPaperAdapter implements BrokerAdapter {
     return {
       success: true,
       orderId,
-      executionPrice: fillPrice,
+      executionPrice: fillPrice as number,
       filledVolume: order.volume,
-      message: `Alpaca Paper ${order.side.toUpperCase()} order placed`,
+      message: `Alpaca Paper ${order.side.toUpperCase()} example order recorded`,
     };
   }
 

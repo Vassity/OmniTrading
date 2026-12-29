@@ -102,6 +102,7 @@ export class CustomBrokerAdapter implements BrokerAdapter {
   }
 
   public async selectAccount(accountId: string): Promise<BrokerAccount> {
+    if (!this.connected) throw new Error('Adapter is not connected');
     const accs = await this.getAccounts();
     const found = accs.find((a) => a.id === accountId);
     if (!found) throw new Error('Account not found');
@@ -132,6 +133,12 @@ export class CustomBrokerAdapter implements BrokerAdapter {
   }
 
   public async placeOrder(order: OrderRequest): Promise<OrderResult> {
+    if (!this.connected || !this.activeAccount) {
+      throw new Error('Adapter is not connected');
+    }
+    if (!this.activeAccount.tradingEnabled) {
+      throw new Error('Trading is disabled for this account');
+    }
     return {
       success: true,
       orderId: `ord-${Date.now()}`,

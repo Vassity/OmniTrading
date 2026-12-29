@@ -36,6 +36,7 @@ export interface BrokerAccount {
   id: string;
   handle: string;
   brokerId: string;
+  accountId?: number; // Numeric broker account identifier (e.g. cTrader ctidTraderAccountId)
   accountNumber: string | number;
   name: string;
   environment: BrokerEnvironment;
@@ -67,9 +68,25 @@ export interface OrderRequest {
   type: OrderType;
   volume: number;
   price?: number;
+  stopPrice?: number;
   stopLoss?: number;
   takeProfit?: number;
+  timeInForce?: 'GTC' | 'IOC' | 'FOK' | 'DAY';
+  clientOrderId?: string;
   comment?: string;
+}
+
+export interface OrderHistoryEntry {
+  orderId: string;
+  symbol: string;
+  side: OrderSide | 'close';
+  type?: OrderType;
+  volume: number;
+  fillPrice: number;
+  time: number;
+  status: 'FILLED' | 'CLOSED' | 'CANCELLED' | 'REJECTED';
+  action: 'ENTRY' | 'EXIT' | 'PARTIAL EXIT' | 'CLOSE ALL';
+  realizedPnL?: number;
 }
 
 export interface OrderResult {
@@ -137,9 +154,9 @@ export interface BrokerAdapter {
   placeOrder?(order: OrderRequest): Promise<OrderResult>;
   modifyPosition?(req: ModifyPositionRequest): Promise<void>;
   closePosition?(positionId: string, volume?: number): Promise<void>;
-  closeAllPositions?(): Promise<void>;
+  closeAllPositions?(): Promise<number | void>;
   getPositions?(): Promise<Position[]>;
-  getOrdersHistory?(): Promise<any[]>;
+  getOrdersHistory?(): Promise<OrderHistoryEntry[]>;
 
   onQuote?(symbol: string, cb: (quote: { bid: number; ask: number; time: number }) => void): () => void;
   onPositionChange?(cb: (positions: Position[]) => void): () => void;

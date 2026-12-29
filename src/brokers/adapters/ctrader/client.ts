@@ -62,7 +62,9 @@ interface Pending {
 }
 
 const HEARTBEAT_MS = 10_000;
+const STALE_CONNECTION_MS = HEARTBEAT_MS * 3;
 const REQUEST_TIMEOUT_MS = 25_000;
+const MAX_RECONNECT_ATTEMPTS = 5;
 
 export class CtClient {
   private ws: WebSocket | null = null;
@@ -72,6 +74,10 @@ export class CtClient {
   private closeListeners = new Set<(info: CtCloseInfo) => void>();
   private heartbeat: number | null = null;
   private localClose = false;
+  private lastSeenAt = 0;
+  private lastHandle: string | null = null;
+  private reconnectAttempts = 0;
+  private reconnectTimer: number | null = null;
   private requestQueue: Array<() => void> = [];
   private requestDraining = false;
   private lastRequestTime = 0;
@@ -82,13 +88,24 @@ export class CtClient {
    * authenticated the cTrader app and the selected account upstream.
    */
   async connectProxy(handle: string): Promise<void> {
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    // Close any prior socket before replacing so stale handlers cannot fail the new session
+    if (this.ws) {
+      this.close();
+    }
+
     const url = new URL('/ctrader', window.location.href);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     url.searchParams.set('account', handle);
 
     const ws = new WebSocket(url);
     this.ws = ws;
+    this.lastHandle = handle;
     this.localClose = false;
+    this.lastSeenAt = Date.now();
 
     await new Promise<void>((resolve, reject) => {
       let settled = false;
@@ -113,6 +130,8 @@ export class CtClient {
       };
 
       ws.onmessage = (event) => {
+        if (this.ws !== ws) return;
+        this.lastSeenAt = Date.now();
         let message: CtEnvelope;
         try {
           message = JSON.parse(String(event.data));
@@ -127,19 +146,28 @@ export class CtClient {
         }
       };
       ws.onerror = () => {
+        if (this.ws !== ws) return;
         finish(new Error('Could not connect to the local cTrader service'));
       };
       ws.onclose = (event) => {
+        if (this.ws !== ws) return;
         this.failAll(new Error(`cTrader connection closed (${event.code})`));
         finish(new Error(event.reason || `cTrader connection closed (${event.code})`));
       };
     });
 
-    ws.onmessage = (event) => this.onMessage(event.data);
+    if (this.ws !== ws) return;
+    this.reconnectAttempts = 0;
+
+    ws.onmessage = (event) => {
+      if (this.ws !== ws) return;
+      this.onMessage(event.data);
+    };
     ws.onerror = () => {
       /* surfaced through close / request timeouts */
     };
     ws.onclose = (event) => {
+      if (this.ws !== ws) return;
       this.stopHeartbeat();
       this.failAll(new Error(`cTrader connection closed (${event.code})`));
       this.emit({ payloadType: -1, payload: { reason: event.reason || 'closed' } });
@@ -149,10 +177,28 @@ export class CtClient {
           reason: event.reason || 'cTrader connection closed',
           local: false,
         });
+        this.scheduleReconnect();
       }
     };
 
     this.startHeartbeat();
+  }
+
+  private scheduleReconnect(): void {
+    if (this.localClose || !this.lastHandle || this.reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+      return;
+    }
+    const delayMs = Math.min(30_000, 1000 * Math.pow(2, this.reconnectAttempts));
+    this.reconnectAttempts++;
+    const handle = this.lastHandle;
+    this.reconnectTimer = window.setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.localClose || this.connected) return;
+      void this.connectProxy(handle).catch((err) => {
+        console.warn('[ctrader] Reconnect attempt failed:', err?.message || err);
+        this.scheduleReconnect();
+      });
+    }, delayMs);
   }
 
   get connected(): boolean {
@@ -171,14 +217,19 @@ export class CtClient {
 
   close(): void {
     this.localClose = true;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     this.stopHeartbeat();
     this.failAll(new Error('Disconnected'));
+    const ws = this.ws;
+    this.ws = null;
     try {
-      this.ws?.close(1000, 'client closed');
+      ws?.close(1000, 'client closed');
     } catch {
       /* ignore */
     }
-    this.ws = null;
   }
 
   // ---- read-only market data --------------------------------------------
@@ -260,25 +311,44 @@ export class CtClient {
   async newOrder(options: {
     accountId?: number;
     symbolId: number;
+    orderType?: 'market' | 'limit' | 'stop';
     tradeSide: 'buy' | 'sell';
     volume: number;
+    limitPrice?: number;
+    stopPrice?: number;
     stopLoss?: number;
     takeProfit?: number;
+    relativeStopLoss?: number;
+    relativeTakeProfit?: number;
     comment?: string;
   }): Promise<Record<string, unknown>> {
+    const typeMap: Record<string, number> = { market: 1, limit: 2, stop: 3 };
+    const numericOrderType = typeMap[options.orderType || 'market'] || 1;
     const payload: Record<string, unknown> = {
       ctidTraderAccountId: options.accountId ?? 0,
       symbolId: options.symbolId,
-      orderType: 1, // MARKET
+      orderType: numericOrderType,
       tradeSide: options.tradeSide === 'buy' ? 1 : 2,
       volume: options.volume,
       comment: options.comment || 'OmniTrading',
     };
-    if (options.stopLoss && options.stopLoss > 0) {
-      payload.stopLoss = options.stopLoss;
+    if (numericOrderType === 2 && options.limitPrice && options.limitPrice > 0) {
+      payload.limitPrice = options.limitPrice;
     }
-    if (options.takeProfit && options.takeProfit > 0) {
-      payload.takeProfit = options.takeProfit;
+    if (numericOrderType === 3 && options.stopPrice && options.stopPrice > 0) {
+      payload.stopPrice = options.stopPrice;
+    }
+    // cTrader Open API requires relativeStopLoss/relativeTakeProfit for MARKET orders
+    if (numericOrderType === 1) {
+      if (options.relativeStopLoss && options.relativeStopLoss > 0) {
+        payload.relativeStopLoss = Math.round(options.relativeStopLoss);
+      }
+      if (options.relativeTakeProfit && options.relativeTakeProfit > 0) {
+        payload.relativeTakeProfit = Math.round(options.relativeTakeProfit);
+      }
+    } else {
+      if (options.stopLoss && options.stopLoss > 0) payload.stopLoss = options.stopLoss;
+      if (options.takeProfit && options.takeProfit > 0) payload.takeProfit = options.takeProfit;
     }
     return this.request(2106, payload);
   }
@@ -311,7 +381,8 @@ export class CtClient {
     positionId: number;
     volume: number;
   }): Promise<Record<string, unknown>> {
-    return this.request(2125, {
+    // 2111 = PROTO_OA_CLOSE_POSITION_REQ (2125 was PROTO_OA_RECONCILE_RES!)
+    return this.request(2111, {
       ctidTraderAccountId: options.accountId ?? 0,
       positionId: options.positionId,
       volume: options.volume,
@@ -351,26 +422,40 @@ export class CtClient {
 
     const clientMsgId = `vela-${Date.now()}-${++this.seq}`;
     return new Promise((resolve, reject) => {
-      const timer = window.setTimeout(() => {
-        this.pending.delete(clientMsgId);
-        reject(new Error(`cTrader request timed out (payload ${payloadType})`));
-      }, REQUEST_TIMEOUT_MS);
+      let timer: number | null = null;
+      let started = false;
 
-      this.pending.set(clientMsgId, { resolve, reject, timer });
+      const cancelEarly = (err: Error) => {
+        if (timer !== null) window.clearTimeout(timer);
+        this.pending.delete(clientMsgId);
+        reject(err);
+      };
+
+      this.pending.set(clientMsgId, {
+        resolve,
+        reject,
+        timer: 0,
+      });
 
       this.requestQueue.push(() => {
+        if (!this.pending.has(clientMsgId)) return;
+        if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+          cancelEarly(new Error('cTrader connection lost before request was sent'));
+          return;
+        }
+        // Start timeout AFTER dequeue so rate-limit waits do not cause premature timeouts
+        started = true;
+        timer = window.setTimeout(() => {
+          this.pending.delete(clientMsgId);
+          reject(new Error(`cTrader request timed out (payload ${payloadType})`));
+        }, REQUEST_TIMEOUT_MS);
+        const entry = this.pending.get(clientMsgId);
+        if (entry) entry.timer = timer;
+
         try {
-          if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-            window.clearTimeout(timer);
-            this.pending.delete(clientMsgId);
-            reject(new Error('cTrader connection lost before request was sent'));
-            return;
-          }
           this.ws.send(JSON.stringify({ clientMsgId, payloadType, payload }));
         } catch (error) {
-          window.clearTimeout(timer);
-          this.pending.delete(clientMsgId);
-          reject(error instanceof Error ? error : new Error(String(error)));
+          if (started) cancelEarly(error instanceof Error ? error : new Error(String(error)));
         }
       });
 
@@ -379,12 +464,15 @@ export class CtClient {
   }
 
   private onMessage(data: unknown): void {
+    this.lastSeenAt = Date.now();
     let message: CtEnvelope;
     try {
       message = typeof data === 'string' ? JSON.parse(data) : JSON.parse(String(data));
     } catch {
       return;
     }
+
+    if (message.payloadType === 51) return; // Heartbeat
 
     if (message.payloadType === -2) {
       // A ready/fatal frame from the helper.
@@ -394,7 +482,8 @@ export class CtClient {
       return;
     }
 
-    if (message.payloadType === 2142 || message.payloadType === 50) {
+    // 2142 = ProtoOAErrorRes, 50 = ProtoErrorRes, 2132 = ProtoOAOrderErrorEvent
+    if (message.payloadType === 2142 || message.payloadType === 50 || message.payloadType === 2132) {
       const payload = message.payload ?? {};
       const desc = String(payload.description || '');
       const code = String(payload.errorCode || '');
@@ -465,12 +554,16 @@ export class CtClient {
   private startHeartbeat(): void {
     this.stopHeartbeat();
     const beat = () => {
-      if (this.ws?.readyState === WebSocket.OPEN) {
-        try {
-          this.ws.send(JSON.stringify({ payloadType: 51, payload: {} }));
-        } catch {
-          /* ignore */
-        }
+      if (this.ws?.readyState !== WebSocket.OPEN) return;
+      if (Date.now() - this.lastSeenAt > STALE_CONNECTION_MS) {
+        console.warn('[ctrader] Heartbeat timeout detected — resetting stale socket');
+        try { this.ws.close(4000, 'heartbeat timeout'); } catch { /* ignore */ }
+        return;
+      }
+      try {
+        this.ws.send(JSON.stringify({ payloadType: 51, payload: {} }));
+      } catch {
+        /* ignore */
       }
     };
     this.heartbeat = window.setInterval(beat, HEARTBEAT_MS);

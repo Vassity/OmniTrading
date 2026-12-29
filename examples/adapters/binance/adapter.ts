@@ -145,17 +145,20 @@ export class BinanceTestnetAdapter implements BrokerAdapter {
   public async placeOrder(order: OrderRequest): Promise<OrderResult> {
     if (!this.connected) throw new Error('Binance Testnet adapter is not connected.');
 
-    // In v0.1 experimental release, orders are validated and executed against testnet endpoint
-    const orderId = `binance-test-${Date.now()}`;
-    const fillPrice = order.price || 50000;
+    // Standalone reference example only — does not send requests to Binance Testnet
+    const orderId = `binance-example-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const fillPrice = order.price;
+    if (!Number.isFinite(fillPrice) || (fillPrice as number) <= 0) {
+      throw new Error('Standalone example requires an explicit positive order.price');
+    }
 
     this.positions.push({
       id: orderId,
       symbol: order.symbol.toUpperCase(),
       side: order.side,
       volume: order.volume,
-      entryPrice: fillPrice,
-      currentPrice: fillPrice,
+      entryPrice: fillPrice as number,
+      currentPrice: fillPrice as number,
       unrealizedPnL: 0,
       openTime: Date.now(),
     });
@@ -163,9 +166,9 @@ export class BinanceTestnetAdapter implements BrokerAdapter {
     return {
       success: true,
       orderId,
-      executionPrice: fillPrice,
+      executionPrice: fillPrice as number,
       filledVolume: order.volume,
-      message: `Binance Testnet ${order.side.toUpperCase()} order placed`,
+      message: `Binance Testnet ${order.side.toUpperCase()} example order recorded`,
     };
   }
 
