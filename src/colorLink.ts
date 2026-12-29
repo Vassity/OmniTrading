@@ -225,8 +225,8 @@ export function updateBadgeElement(btn: HTMLElement, grp: ColorGroup): void {
   btn.style.backgroundColor = isNone ? 'rgba(148, 163, 184, 0.12)' : `color-mix(in srgb, ${grp.hex} 20%, transparent)`;
 
   btn.innerHTML = `
-    <span class="omni-link-dot" style="background:${isNone ? '#94a3b8' : grp.hex}; ${isNone ? 'opacity:0.95;' : 'box-shadow: 0 0 6px ' + grp.hex + ';' }"></span>
-    <span class="omni-link-svg" style="color:${isNone ? 'var(--vela-fg, #cbd5e1)' : grp.hex};">${LINK_ICON_SVG}</span>
+    <span class="omni-link-dot" style="background:${isNone ? '#868a96' : grp.hex}; opacity:0.95;"></span>
+    <span class="omni-link-svg" style="color:${isNone ? 'var(--omni-fg-muted)' : grp.hex};">${LINK_ICON_SVG}</span>
   `;
 }
 
@@ -256,25 +256,23 @@ export function openColorPickerPopover(
 
   const currentGroup = getCellColorGroup(cellId);
   const popover = document.createElement('div');
-  popover.className = 'omni-color-popover';
+  popover.className = 'omni-menu omni-color-popover';
   popover.setAttribute('role', 'menu');
   popover.setAttribute('aria-label', 'Color link group');
 
   const rect = anchorEl.getBoundingClientRect();
   popover.style.top = `${rect.bottom + 4}px`;
-  popover.style.left = `${Math.max(10, Math.min(window.innerWidth - 190, rect.left - 20))}px`;
+  popover.style.left = `${Math.max(10, Math.min(window.innerWidth - 196, rect.left - 20))}px`;
 
   popover.innerHTML = `
-    <div class="omni-color-popover-title">Color Link Group</div>
-    <div class="omni-color-popover-list">
-      ${COLOR_GROUPS.map((g) => `
-        <button type="button" role="menuitemradio" aria-checked="${g.id === currentGroup ? 'true' : 'false'}" class="omni-color-item ${g.id === currentGroup ? 'active' : ''}" data-group-id="${g.id}" style="width:100%;background:transparent;border:none;text-align:left;font:inherit;">
-          <span class="omni-color-swatch" style="background: ${g.hex};"></span>
-          <span class="omni-color-label">${g.label}</span>
-          ${g.id === currentGroup ? '<span class="omni-color-check">✓</span>' : ''}
-        </button>
-      `).join('')}
-    </div>
+    <div class="omni-menu-title">Sync Group</div>
+    ${COLOR_GROUPS.map((g) => `
+      <button type="button" role="menuitemradio" aria-checked="${g.id === currentGroup ? 'true' : 'false'}" class="omni-menu-item omni-color-item ${g.id === currentGroup ? 'active' : ''}" data-group-id="${g.id}">
+        <span style="width: 8px; height: 8px; border-radius: 50%; flex: none; background: ${g.hex};"></span>
+        <span style="flex: 1;">${g.label}</span>
+        ${g.id === currentGroup ? '<span style="font-size: 11px; opacity: 0.9;">✓</span>' : ''}
+      </button>
+    `).join('')}
   `;
 
   let attachTimer: ReturnType<typeof setTimeout> | null = null;

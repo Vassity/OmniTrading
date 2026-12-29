@@ -160,8 +160,8 @@ export class SideMenuBar {
           btn.setAttribute('aria-pressed', active ? 'true' : 'false');
           const hit = btn.querySelector('.vela-dtb-hit') as HTMLElement | null;
           if (hit) {
-            hit.style.background = active ? 'var(--vela-hover, rgba(255, 255, 255, 0.12))' : '';
-            hit.style.color = active ? 'var(--vela-fg-bright, #f8fafc)' : '';
+            hit.style.background = active ? 'var(--omni-bg-active, rgba(255, 255, 255, 0.09))' : '';
+            hit.style.color = active ? 'var(--omni-fg-bright, #f4f5f7)' : '';
           }
         } catch {
           /* ignore inactive widget query errors */

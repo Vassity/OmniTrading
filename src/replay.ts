@@ -1,4 +1,5 @@
 import type { VelaWorkspace } from '@luxalgo/vela/workspace';
+import { omniIcon } from './ui/icons';
 
 interface ReplaySpeed {
   label: string;
@@ -109,8 +110,8 @@ export class ReplayManager {
       '[data-action-id="vela.bar-replay"], button[title*="Replay"], button[aria-label*="Replay"]'
     ) as HTMLElement | null;
     if (btn) {
-      btn.style.color = on ? '#38bdf8' : '';
-      btn.style.background = on ? 'rgba(56, 189, 248, 0.16)' : '';
+      btn.style.color = on ? 'var(--omni-fg-bright)' : '';
+      btn.style.background = on ? 'var(--omni-bg-active)' : '';
       btn.dataset.active = on ? '1' : '0';
     }
   }
@@ -128,31 +129,29 @@ export class ReplayManager {
       z-index: 1000;
       display: inline-flex;
       align-items: center;
-      gap: 4px;
+      gap: 3px;
       padding: 4px 8px;
-      background: var(--vela-surface, rgba(15, 23, 42, 0.94));
-      backdrop-filter: blur(12px);
-      border: 1px solid var(--vela-border, rgba(56, 189, 248, 0.35));
-      border-radius: 20px;
-      box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
-      color: var(--vela-fg-bright, #f8fafc);
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-      font-size: 11px;
+      background: var(--omni-bg-elev);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid var(--omni-border);
+      border-radius: 10px;
+      box-shadow: var(--omni-shadow-menu);
+      color: var(--omni-fg);
+      font-family: var(--omni-font);
+      font-size: 11.5px;
       user-select: none;
-      animation: vela-fade-in 0.15s ease-out;
+      animation: vela-fade-in 0.14s var(--omni-ease);
     `;
 
     // 1. Drag Handle
     const dragHandle = document.createElement('div');
     dragHandle.title = 'Drag Replay Toolbar';
-    dragHandle.innerHTML = '⋮⋮';
+    dragHandle.innerHTML = omniIcon('grip', 12);
     dragHandle.style.cssText = `
       cursor: grab;
-      color: #64748b;
-      padding: 2px 4px;
-      font-size: 13px;
-      font-weight: bold;
-      line-height: 1;
+      color: var(--omni-fg-faint);
+      padding: 2px 3px;
       display: flex;
       align-items: center;
     `;
@@ -289,13 +288,13 @@ export class ReplayManager {
       height: 26px;
       padding: 0 8px;
       border: 1px solid transparent;
-      border-radius: 13px;
-      background: ${isPrimary ? 'rgba(56, 189, 248, 0.15)' : 'transparent'};
-      color: ${isPrimary ? 'var(--vela-accent, #38bdf8)' : 'var(--vela-fg, #cbd5e1)'};
-      font-size: 11px;
-      font-weight: 600;
+      border-radius: 6px;
+      background: ${isPrimary ? 'var(--omni-bg-active)' : 'transparent'};
+      color: ${isPrimary ? 'var(--omni-fg-bright)' : 'var(--omni-fg)'};
+      font-size: 11.5px;
+      font-weight: 500;
       cursor: pointer;
-      transition: all 0.12s ease;
+      transition: all 0.12s var(--omni-ease);
     `;
   }
 
@@ -310,35 +309,24 @@ export class ReplayManager {
     // Play/Pause button
     if (this.playBtn) {
       if (isPlaying) {
-        this.playBtn.innerHTML = `
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
-            <rect x="4" y="3" width="3" height="10" rx="1"/>
-            <rect x="9" y="3" width="3" height="10" rx="1"/>
-          </svg>
-          <span>Pause</span>
-        `;
-        this.playBtn.style.color = '#38bdf8';
-        this.playBtn.style.background = 'rgba(56, 189, 248, 0.2)';
+        this.playBtn.innerHTML = `${omniIcon('pause', 12)}<span>Pause</span>`;
+        this.playBtn.style.color = 'var(--omni-primary-fg)';
+        this.playBtn.style.background = 'var(--omni-primary-bg)';
       } else {
-        this.playBtn.innerHTML = `
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
-            <polygon points="4,3 13,8 4,13"/>
-          </svg>
-          <span>Play</span>
-        `;
-        this.playBtn.style.color = '#38bdf8';
-        this.playBtn.style.background = 'rgba(56, 189, 248, 0.1)';
+        this.playBtn.innerHTML = `${omniIcon('play', 12)}<span>Play</span>`;
+        this.playBtn.style.color = 'var(--omni-fg-bright)';
+        this.playBtn.style.background = 'var(--omni-bg-active)';
       }
     }
 
     // Jump button state
     if (this.jumpBtn) {
       if (this.jumpMode) {
-        this.jumpBtn.style.color = '#38bdf8';
-        this.jumpBtn.style.background = 'rgba(56, 189, 248, 0.25)';
-        this.jumpBtn.style.borderColor = '#38bdf8';
+        this.jumpBtn.style.color = 'var(--omni-fg-bright)';
+        this.jumpBtn.style.background = 'var(--omni-bg-active)';
+        this.jumpBtn.style.borderColor = 'var(--omni-border-strong)';
       } else {
-        this.jumpBtn.style.color = '#cbd5e1';
+        this.jumpBtn.style.color = 'var(--omni-fg)';
         this.jumpBtn.style.background = 'transparent';
         this.jumpBtn.style.borderColor = 'transparent';
       }
@@ -347,13 +335,13 @@ export class ReplayManager {
     // Speed button text
     if (this.speedBtn) {
       const cur = SPEED_OPTIONS.find((s) => s.ms === this.speedMs) || SPEED_OPTIONS[3];
-      this.speedBtn.innerHTML = `<span>${cur.label.split(' ')[0]}</span> <span style="font-size:9px;opacity:0.7;">▾</span>`;
+      this.speedBtn.innerHTML = `<span class="omni-num">${cur.label.split(' ')[0]}</span> ${omniIcon('chevronDown', 11)}`;
     }
 
     // Status text
     if (this.statusEl) {
       if (this.jumpMode) {
-        this.statusEl.innerHTML = `<span style="color:#38bdf8;font-weight:600;">👆 Click any candle to cut & replay</span>`;
+        this.statusEl.innerHTML = `<span style="color: var(--omni-fg-bright); font-weight: 500;">Click a bar to start replay</span>`;
       } else if (isActive) {
         const dateStr = cursorTime
           ? new Date(cursorTime).toLocaleString([], {
@@ -364,12 +352,12 @@ export class ReplayManager {
             })
           : '';
         this.statusEl.innerHTML = `
-          <span style="color:#f8fafc;font-weight:600;">${dateStr}</span>
-          <span style="color:#64748b;">•</span>
-          <span style="color:#38bdf8;">${remaining} bars left</span>
+          <span class="omni-num" style="color: var(--omni-fg-bright); font-weight: 500;">${dateStr}</span>
+          <span style="opacity: 0.4;">·</span>
+          <span class="omni-num" style="color: var(--omni-fg-muted);">${remaining} left</span>
         `;
       } else {
-        this.statusEl.innerHTML = `<span style="color:#94a3b8;">Click Jump to start</span>`;
+        this.statusEl.innerHTML = `<span style="color: var(--omni-fg-muted);">Select Jump to begin</span>`;
       }
     }
   }
@@ -387,53 +375,23 @@ export class ReplayManager {
 
     const rect = this.speedBtn.getBoundingClientRect();
     const menu = document.createElement('div');
-    menu.className = 'vela-replay-speed-menu';
+    menu.className = 'omni-menu vela-replay-speed-menu';
     menu.setAttribute('role', 'menu');
     menu.style.cssText = `
-      position: fixed;
       top: ${rect.bottom + 6}px;
-      left: ${Math.max(8, Math.min(window.innerWidth - 130, rect.left - 20))}px;
+      left: ${Math.max(8, Math.min(window.innerWidth - 140, rect.left - 16))}px;
       z-index: 1050;
-      background: var(--vela-surface, #0f172a);
-      border: 1px solid var(--vela-border, rgba(56, 189, 248, 0.3));
-      border-radius: 8px;
-      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
-      padding: 4px;
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-      min-width: 118px;
+      min-width: 124px;
     `;
 
     SPEED_OPTIONS.forEach((opt) => {
       const item = document.createElement('button');
       item.type = 'button';
       const isSelected = opt.ms === this.speedMs;
+      item.className = `omni-menu-item${isSelected ? ' active' : ''}`;
       item.setAttribute('role', 'menuitemradio');
       item.setAttribute('aria-checked', isSelected ? 'true' : 'false');
-      item.style.cssText = `
-        width: 100%;
-        border: none;
-        padding: 5px 10px;
-        font-size: 11px;
-        font-weight: 500;
-        color: ${isSelected ? 'var(--vela-accent, #38bdf8)' : 'var(--vela-fg-bright, #e2e8f0)'};
-        background: ${isSelected ? 'rgba(56, 189, 248, 0.15)' : 'transparent'};
-        border-radius: 4px;
-        cursor: pointer;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        text-align: left;
-      `;
-      item.innerHTML = `<span>${opt.label}</span>${isSelected ? '<span>✓</span>' : ''}`;
-
-      item.addEventListener('mouseenter', () => {
-        if (!isSelected) item.style.background = 'var(--vela-hover, rgba(255, 255, 255, 0.08))';
-      });
-      item.addEventListener('mouseleave', () => {
-        if (!isSelected) item.style.background = 'transparent';
-      });
+      item.innerHTML = `<span style="flex: 1;">${opt.label}</span>${isSelected ? '<span style="font-size: 11px;">✓</span>' : ''}`;
 
       item.addEventListener('click', (e) => {
         e.stopPropagation();

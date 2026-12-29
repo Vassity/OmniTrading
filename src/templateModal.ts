@@ -1,6 +1,7 @@
 // Save Template Modal
 import { isPlainObject, readJsonStorage, writeJsonStorage } from './utils/storage';
 import { attachModalLifecycle } from './ui/modal';
+import { omniIcon } from './ui/icons';
 
 export interface ChartTemplate {
   name: string;
@@ -124,61 +125,45 @@ export function deleteUserTemplate(name: string): void {
  */
 export function openSaveChartTemplateModal(currentConfig: any, onSaved?: (name: string) => void): void {
   const backdrop = document.createElement('div');
-  backdrop.className = 'ct-overlay omni-modal';
-  backdrop.style.cssText = `
-    position: fixed;
-    inset: 0;
-    z-index: 1000;
-    background: rgba(0, 0, 0, 0.65);
-    backdrop-filter: blur(2px);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-family: inherit;
-    color: var(--vela-fg-bright, var(--ct-text));
-  `;
+  backdrop.className = 'omni-overlay omni-modal';
 
   const modal = document.createElement('div');
-  modal.style.cssText = `
-    width: 380px;
-    max-width: calc(100% - 32px);
-    background: var(--vela-surface, #1e293b);
-    border: 1px solid var(--vela-border, #334155);
-    border-radius: 12px;
-    box-shadow: 0 16px 36px rgba(0, 0, 0, 0.5);
-    overflow: hidden;
-    display: flex;
-    flex-direction: column;
-    animation: omni-fade-in 0.15s ease-out;
-  `;
+  modal.className = 'omni-dialog';
+  modal.style.width = 'min(380px, 94vw)';
 
   modal.innerHTML = `
-    <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--vela-border, #334155);">
-      <span id="vela-save-template-title" style="font-weight:600;font-size:15px;">Save template as</span>
-      <button type="button" class="btn-close" aria-label="Close" style="background:transparent;border:none;color:var(--vela-fg-muted, #94a3b8);font-size:14px;cursor:pointer;padding:4px;">✕</button>
+    <div class="omni-dialog-head">
+      <h2 id="vela-save-template-title" class="omni-dialog-title">Save template</h2>
+      <button type="button" class="omni-dialog-close btn-close" aria-label="Close">${omniIcon('close', 14)}</button>
     </div>
 
-    <div style="padding:18px;display:flex;flex-direction:column;gap:14px;">
-      <div>
-        <label for="vela-template-name-input" style="display:block;font-size:12px;color:var(--vela-fg-muted, #94a3b8);margin-bottom:6px;">Template name</label>
-        <input id="vela-template-name-input" type="text" class="input-name" placeholder="Template name (e.g. Clean View)" style="width:100%;box-sizing:border-box;padding:8px 12px;background:var(--vela-bg, #0f172a);border:1px solid var(--vela-border, #334155);border-radius:6px;color:inherit;font-size:13px;outline:none;" />
+    <div class="omni-dialog-body">
+      <div class="omni-field">
+        <label for="vela-template-name-input" class="omni-field-label">Name</label>
+        <input id="vela-template-name-input" type="text" class="omni-input input-name" placeholder="e.g. Clean View" style="width: 100%;" />
       </div>
 
-      <div style="display:flex;flex-direction:column;gap:8px;padding-top:4px;">
-        <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;">
-          <input type="checkbox" class="chk-symbol" />
-          <span>Remember Symbol</span>
-        </label>
-        <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;">
-          <input type="checkbox" class="chk-interval" />
-          <span>Remember Interval</span>
-        </label>
+      <div class="omni-rows" style="margin-top: 4px;">
+        <div class="omni-row">
+          <label for="vela-tpl-sym" class="omni-row-label">Remember symbol</label>
+          <label class="omni-switch">
+            <input id="vela-tpl-sym" type="checkbox" class="chk-symbol" />
+            <span class="omni-switch-track"><span class="omni-switch-thumb"></span></span>
+          </label>
+        </div>
+        <div class="omni-row">
+          <label for="vela-tpl-int" class="omni-row-label">Remember interval</label>
+          <label class="omni-switch">
+            <input id="vela-tpl-int" type="checkbox" class="chk-interval" />
+            <span class="omni-switch-track"><span class="omni-switch-thumb"></span></span>
+          </label>
+        </div>
       </div>
     </div>
 
-    <div style="display:flex;align-items:center;justify-content:flex-end;gap:10px;padding:12px 18px;border-top:1px solid var(--vela-border, #334155);background:rgba(0,0,0,0.15);">
-      <button type="button" class="btn-cancel" style="padding:7px 16px;border-radius:6px;background:transparent;border:1px solid var(--vela-border, #334155);color:var(--vela-fg-muted, #94a3b8);font-size:13px;cursor:pointer;">Cancel</button>
-      <button type="button" class="btn-save" style="padding:7px 18px;border-radius:6px;background:var(--vela-accent, #22d3a5);color:#0f172a;font-weight:600;border:none;font-size:13px;cursor:pointer;">Save</button>
+    <div class="omni-dialog-foot omni-dialog-foot-end">
+      <button type="button" class="omni-btn omni-btn-secondary btn-cancel">Cancel</button>
+      <button type="button" class="omni-btn omni-btn-primary btn-save">Save</button>
     </div>
   `;
 

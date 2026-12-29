@@ -95,7 +95,7 @@ describe('New Fixes Verification Suite', () => {
 
     // Verify 1-Click toggle button on bar
     assert.ok(qtCode.includes('btn-instant-toggle'), 'Quick trade bar must have 1-Click toggle button');
-    assert.ok(qtCode.includes('⚡ 1-Click'), 'Button label must be ⚡ 1-Click');
+    assert.ok(qtCode.includes("omniIcon('bolt'") && qtCode.includes('1-Click'), 'Button must render crisp bolt icon with 1-Click label');
 
     // Verify confirmation modal "Don't ask again" checkbox
     assert.ok(qtCode.includes('cb-dont-ask-again'), 'Confirmation modal must have Don\'t ask again checkbox');

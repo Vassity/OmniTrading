@@ -2,6 +2,7 @@ import type { VelaWorkspace } from '@luxalgo/vela/workspace';
 import * as api from './api';
 import { escapeHtml } from './utils/html';
 import { attachModalLifecycle, closeManagedModal } from './ui/modal';
+import { omniIcon } from './ui/icons';
 
 const DEFAULT_PINE_TEMPLATE = `//@version=5
 indicator("My Custom Indicator", overlay=true)
@@ -47,59 +48,24 @@ export class PineScriptEditor {
     let pendingSwitchVal: string | null = null;
 
     const modal = document.createElement('div');
-    modal.className = 'vela-pine-editor-overlay omni-modal';
-    modal.style.cssText = `
-      position: fixed;
-      inset: 0;
-      z-index: 1000;
-      background: rgba(0, 0, 0, 0.75);
-      backdrop-filter: blur(6px);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-      padding: 20px;
-      box-sizing: border-box;
-    `;
+    modal.className = 'vela-pine-editor-overlay omni-overlay omni-modal';
 
     const card = document.createElement('div');
-    card.className = 'vela-pine-editor-card';
-    card.style.cssText = `
-      width: 1000px;
-      max-width: 95vw;
-      height: 85vh;
-      background: var(--vela-surface, #0b0e14);
-      border: 1px solid var(--vela-border, #1e293b);
-      border-radius: 12px;
-      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);
-      display: flex;
-      flex-direction: column;
-      overflow: hidden;
-      color: var(--vela-fg, #e2e8f0);
-    `;
+    card.className = 'vela-pine-editor-card omni-dialog';
+    card.style.cssText = 'width: min(1000px, 95vw); height: 84vh; max-height: 84vh;';
 
     // Header
     const head = document.createElement('div');
-    head.style.cssText = `
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 14px 20px;
-      border-bottom: 1px solid var(--vela-border, #1e293b);
-      background: var(--vela-surface-elev, #0f172a);
-    `;
+    head.className = 'omni-dialog-head';
     head.innerHTML = `
-      <div style="display: flex; align-items: center; gap: 10px;">
-        <span style="display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 6px; background: rgba(56, 189, 248, 0.15); color: #38bdf8; font-weight: 700; font-size: 14px;">&lt;/&gt;</span>
-        <div>
-          <h2 id="vela-pine-editor-title" style="margin: 0; font-size: 16px; font-weight: 700; color: var(--vela-fg-bright, #f8fafc); display: flex; align-items: center; gap: 8px;">
-            Pine Script Code Editor
-            <span style="font-size: 11px; padding: 2px 6px; border-radius: 4px; background: rgba(56, 189, 248, 0.2); color: #38bdf8; font-weight: 600;">PineTS v5 / v6</span>
-          </h2>
-          <p style="margin: 2px 0 0 0; font-size: 12px; color: var(--vela-fg-muted, #94a3b8);">Write or paste Pine Script code, compile live to chart, or save permanently to indicators list.</p>
+      <div class="omni-dialog-head-text">
+        <span style="color: var(--omni-fg-muted); display: inline-flex;">${omniIcon('code', 15)}</span>
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <h2 id="vela-pine-editor-title" class="omni-dialog-title">Pine Editor</h2>
+          <span class="omni-tag">v5 / v6</span>
         </div>
       </div>
-      <button type="button" class="btn-close" aria-label="Close Pine Script Editor" style="background: transparent; border: none; color: var(--vela-fg-muted, #94a3b8); font-size: 18px; cursor: pointer; padding: 4px 8px; border-radius: 4px;">✕</button>
+      <button type="button" class="btn-close omni-dialog-close" aria-label="Close Pine Script Editor">${omniIcon('close', 14)}</button>
     `;
 
     // Script selector / toolbar
@@ -109,21 +75,22 @@ export class PineScriptEditor {
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      padding: 10px 20px;
-      background: var(--vela-surface, #0b0f19);
-      border-bottom: 1px solid var(--vela-border, #1e293b);
+      padding: 8px 18px;
+      background: var(--omni-bg-surface);
+      border-bottom: 1px solid var(--omni-border-subtle);
+      flex: none;
     `;
     toolbar.innerHTML = `
       <div style="display: flex; align-items: center; gap: 10px; flex: 1; flex-wrap: wrap;">
-        <label for="pine-sel-indicator" style="font-size: 12px; font-weight: 600; color: var(--vela-fg-muted, #94a3b8);">Indicator:</label>
-        <select id="pine-sel-indicator" class="sel-indicator" style="background: var(--vela-bg, #1e293b); color: var(--vela-fg-bright, #f8fafc); border: 1px solid var(--vela-border, #334155); border-radius: 6px; padding: 6px 10px; font-size: 13px; outline: none; cursor: pointer;">
-          <option value="new">+ New Indicator</option>
+        <label for="pine-sel-indicator" class="omni-field-label">Script</label>
+        <select id="pine-sel-indicator" class="sel-indicator omni-select" style="min-width: 190px;">
+          <option value="new">+ New indicator</option>
         </select>
-        <label for="pine-input-name" style="font-size: 12px; font-weight: 600; color: var(--vela-fg-muted, #94a3b8); margin-left: 10px;">Name:</label>
-        <input id="pine-input-name" type="text" class="input-name" placeholder="Indicator Name" value="${escapeHtml(initialName || 'My Custom Indicator')}" style="background: var(--vela-bg, #1e293b); color: var(--vela-fg-bright, #f8fafc); border: 1px solid var(--vela-border, #334155); border-radius: 6px; padding: 6px 12px; font-size: 13px; width: 220px; outline: none;" />
+        <label for="pine-input-name" class="omni-field-label" style="margin-left: 6px;">Name</label>
+        <input id="pine-input-name" type="text" class="input-name omni-input" placeholder="Indicator Name" value="${escapeHtml(initialName || 'My Custom Indicator')}" style="width: 220px;" />
       </div>
-      <div style="display: flex; align-items: center; gap: 8px;">
-        <button type="button" class="btn-template" style="background: var(--vela-hover, rgba(255, 255, 255, 0.05)); color: var(--vela-fg, #cbd5e1); border: 1px solid var(--vela-border, #334155); border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 600; cursor: pointer;">Reset Template</button>
+      <div style="display: flex; align-items: center; gap: 6px;">
+        <button type="button" class="btn-template omni-btn omni-btn-ghost omni-btn-sm">${omniIcon('rotateCcw', 12)} Reset</button>
       </div>
     `;
 
@@ -133,24 +100,21 @@ export class PineScriptEditor {
     const addonBanner = document.createElement('div');
     addonBanner.className = 'omni-pine-addon-banner';
     addonBanner.style.cssText = `
-      padding: 10px 20px;
-      background: rgba(56, 189, 248, 0.08);
-      border-bottom: 1px solid rgba(56, 189, 248, 0.2);
+      padding: 8px 18px;
+      background: var(--omni-bg-input);
+      border-bottom: 1px solid var(--omni-border-subtle);
       display: ${isPineInstalled ? 'none' : 'flex'};
       align-items: center;
       justify-content: space-between;
       gap: 16px;
+      flex: none;
     `;
     addonBanner.innerHTML = `
-      <div>
-        <div style="font-weight: 600; font-size: 13px; color: #38bdf8; display: flex; align-items: center; gap: 6px;">
-          <span>ℹ️</span> Optional Pine Script™ Add-on Not Installed
-        </div>
-        <div style="font-size: 12px; color: var(--vela-fg-muted, #94a3b8); margin-top: 2px;">
-          To keep OmniTrading 100% MIT-licensed, Pine Script execution is an optional user add-on. Run <code style="background: rgba(0,0,0,0.25); padding: 2px 6px; border-radius: 4px; color: var(--vela-fg-bright, #f8fafc);">npm run add:pine</code> in your terminal to enable execution.
-        </div>
+      <div style="display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--omni-fg-muted);">
+        <span class="omni-dot omni-dot-info"></span>
+        <span>Run <code class="omni-num" style="color: var(--omni-fg-bright);">npm run add:pine</code> to enable execution.</span>
       </div>
-      <a href="https://github.com/Vassity/OmniTrading#optional-pine-script-add-on" target="_blank" rel="noopener noreferrer" style="white-space: nowrap; font-size: 12px; color: #38bdf8; text-decoration: underline; font-weight: 600;">Setup Instructions ↗</a>
+      <a href="https://github.com/Vassity/OmniTrading#optional-pine-script-add-on" target="_blank" rel="noopener noreferrer" class="omni-btn omni-btn-secondary omni-btn-xs" style="text-decoration: none;">Setup ${omniIcon('externalLink', 11)}</a>
     `;
 
     const editorContainer = document.createElement('div');
@@ -158,19 +122,19 @@ export class PineScriptEditor {
       flex: 1;
       display: flex;
       overflow: hidden;
-      background: var(--vela-bg, #07090e);
+      background: var(--omni-bg-canvas);
       position: relative;
     `;
 
     const lineNumbers = document.createElement('div');
     lineNumbers.style.cssText = `
-      width: 48px;
-      padding: 12px 6px;
-      background: var(--vela-bg, #07090e);
-      border-right: 1px solid var(--vela-border, #1e293b);
-      color: var(--vela-fg-muted, #475569);
-      font-family: 'JetBrains Mono', 'Fira Code', Consolas, monospace;
-      font-size: 13px;
+      width: 46px;
+      padding: 12px 8px;
+      background: var(--omni-bg-surface);
+      border-right: 1px solid var(--omni-border-subtle);
+      color: var(--omni-fg-faint);
+      font-family: var(--omni-mono);
+      font-size: 12px;
       line-height: 20px;
       text-align: right;
       user-select: none;
@@ -183,13 +147,13 @@ export class PineScriptEditor {
     textarea.style.cssText = `
       flex: 1;
       background: transparent;
-      color: var(--vela-fg-bright, #e2e8f0);
+      color: var(--omni-fg-bright);
       border: none;
       outline: none;
       resize: none;
       padding: 12px 16px;
-      font-family: 'JetBrains Mono', 'Fira Code', Consolas, monospace;
-      font-size: 13px;
+      font-family: var(--omni-mono);
+      font-size: 12.5px;
       line-height: 20px;
       tab-size: 4;
       white-space: pre;
@@ -235,45 +199,33 @@ export class PineScriptEditor {
     // Status / Console Output
     const consoleBox = document.createElement('div');
     consoleBox.style.cssText = `
-      height: 52px;
-      background: var(--vela-surface-elev, #0f172a);
-      border-top: 1px solid var(--vela-border, #1e293b);
-      padding: 8px 16px;
+      height: 36px;
+      background: var(--omni-bg-surface);
+      border-top: 1px solid var(--omni-border-subtle);
+      padding: 0 18px;
       display: flex;
       align-items: center;
-      gap: 12px;
-      font-size: 12px;
-      color: var(--vela-fg-muted, #94a3b8);
+      gap: 8px;
+      font-size: 11.5px;
+      color: var(--omni-fg-muted);
+      flex: none;
     `;
     consoleBox.innerHTML = `
-      <span style="font-weight: 600; color: var(--vela-fg-muted, #64748b); font-family: monospace;">CONSOLE:</span>
-      <span class="console-msg" style="color: #38bdf8;">Ready. Enter your Pine Script code and click 'Add to Chart' or 'Save to Indicators'.</span>
+      <span class="console-dot omni-dot omni-dot-pos"></span>
+      <span class="console-msg omni-num" style="color: var(--omni-fg-muted);">Ready</span>
     `;
 
     // Footer actions
     const footer = document.createElement('div');
-    footer.style.cssText = `
-      padding: 12px 20px;
-      border-top: 1px solid var(--vela-border, #1e293b);
-      background: var(--vela-surface, #0b0e14);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      flex-wrap: wrap;
-    `;
+    footer.className = 'omni-dialog-foot';
     footer.innerHTML = `
-      <div style="font-size: 12px; color: var(--vela-fg-muted, #64748b);">
-        Press <strong>Ctrl+S</strong> to Save &amp; Apply
+      <div style="font-size: 11px; color: var(--omni-fg-muted);">
+        <kbd class="omni-tag omni-num" style="font-size: 10px;">Ctrl+S</kbd> Save &amp; apply
       </div>
-      <div style="display: flex; align-items: center; gap: 10px;">
-        <button type="button" class="btn-cancel" style="background: var(--vela-hover, rgba(255, 255, 255, 0.05)); color: var(--vela-fg-muted, #94a3b8); border: 1px solid var(--vela-border, #334155); border-radius: 6px; padding: 7px 16px; font-size: 13px; font-weight: 600; cursor: pointer;">Close</button>
-        <button type="button" class="btn-save-file" style="background: var(--vela-surface-elev, #1e293b); color: var(--vela-fg-bright, #f8fafc); border: 1px solid var(--vela-border, #475569); border-radius: 6px; padding: 7px 16px; font-size: 13px; font-weight: 600; cursor: pointer; display: flex; align-items: center; gap: 6px;">
-          💾 Save to Indicators List
-        </button>
-        <button type="button" class="btn-apply-chart" style="background: #0284c7; color: #ffffff; border: 1px solid #38bdf8; border-radius: 6px; padding: 7px 18px; font-size: 13px; font-weight: 600; cursor: pointer; display: flex; align-items: center; gap: 6px;">
-          ⚡ Add to Chart Now
-        </button>
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <button type="button" class="btn-cancel omni-btn omni-btn-secondary">Close</button>
+        <button type="button" class="btn-save-file omni-btn omni-btn-secondary">${omniIcon('save', 12)} Save</button>
+        <button type="button" class="btn-apply-chart omni-btn omni-btn-primary">${omniIcon('play', 11)} Add to chart</button>
       </div>
     `;
 
@@ -290,9 +242,11 @@ export class PineScriptEditor {
     const resetBtn = toolbar.querySelector('.btn-template') as HTMLButtonElement;
     const cancelBtn = footer.querySelector('.btn-cancel') as HTMLButtonElement;
 
+    const consoleDot = consoleBox.querySelector('.console-dot') as HTMLElement;
     const setStatus = (msg: string, isError = false) => {
       consoleMsg.textContent = msg;
-      consoleMsg.style.color = isError ? '#ef4444' : '#38bdf8';
+      consoleMsg.style.color = isError ? 'var(--omni-neg)' : 'var(--omni-fg-muted)';
+      consoleDot.className = `console-dot omni-dot ${isError ? 'omni-dot-neg' : 'omni-dot-pos'}`;
     };
 
     const forceClose = attachModalLifecycle({

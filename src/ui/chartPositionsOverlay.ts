@@ -23,6 +23,7 @@ import type { Position } from '../brokers/types';
 import type { VelaWorkspace } from '@luxalgo/vela/workspace';
 import { normalizeSymbol, symbolsMatch, inferLotSize, quoteToUsdFactor } from '../utils/symbol';
 import { attachModalLifecycle } from './modal';
+import { omniIcon } from './icons';
 
 function cleanSymbol(sym: string): string {
   return normalizeSymbol(sym);
@@ -68,94 +69,53 @@ export function openTagAlignmentModal(onSelect?: (align: TagAlignment) => void):
   const currentAlign = getSavedTagAlignment();
 
   const backdrop = document.createElement('div');
-  backdrop.className = 'ct-overlay';
-  backdrop.style.cssText = `
-    position: fixed;
-    inset: 0;
-    z-index: 1000;
-    background: rgba(0, 0, 0, 0.72);
-    backdrop-filter: blur(4px);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-    color: var(--vela-fg, var(--ct-text));
-  `;
+  backdrop.className = 'omni-overlay omni-modal';
 
   const modal = document.createElement('div');
-  modal.style.cssText = `
-    background: var(--vela-surface-elev, var(--ct-panel));
-    border: 1px solid var(--vela-border, var(--ct-border));
-    border-radius: 12px;
-    width: 460px;
-    max-width: 92vw;
-    box-shadow: 0 20px 40px rgba(0, 0, 0, 0.45);
-    overflow: hidden;
-    animation: omni-fade-in 0.15s ease-out;
-  `;
+  modal.className = 'omni-dialog';
+  modal.style.width = 'min(420px, 92vw)';
+
+  const renderAlignRow = (align: TagAlignment, title: string, desc: string, badgePos: string) => {
+    const active = currentAlign === align;
+    return `
+      <label class="omni-row omni-align-option" data-align="${align}" style="cursor: pointer; padding: 10px 6px;">
+        <div style="display: flex; align-items: center; gap: 10px;">
+          <input type="radio" name="omni-tag-align" value="${align}" ${active ? 'checked' : ''} style="accent-color: var(--omni-fg-bright); margin: 0; width: 14px; height: 14px; cursor: pointer;">
+          <div>
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <span style="font-size: 12.5px; font-weight: ${active ? '600' : '500'}; color: var(--omni-fg-bright);">${title}</span>
+              ${align === 'left' ? '<span class="omni-tag">Default</span>' : ''}
+            </div>
+            <div class="omni-row-desc">${desc}</div>
+          </div>
+        </div>
+        <div style="position: relative; width: 76px; height: 22px; border-radius: 4px; background: var(--omni-bg-input); border: 1px solid var(--omni-border-subtle); flex: none;">
+          <span style="position: absolute; left: 4px; right: 4px; top: 50%; height: 1px; border-top: 1px dashed var(--omni-border-strong);"></span>
+          <span style="position: absolute; top: 50%; ${badgePos}; transform: translateY(-50%); width: 20px; height: 8px; border-radius: 2px; background: var(--omni-pos);"></span>
+        </div>
+      </label>
+    `;
+  };
 
   modal.innerHTML = `
-    <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid var(--vela-border, var(--ct-border));">
-      <div style="display:flex;align-items:center;gap:10px;">
-        <svg viewBox="0 0 16 16" width="20" height="20" fill="none" stroke="var(--vela-accent, #22d3a5)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M2.5 8.5L8.5 2.5H13.5V7.5L7.5 13.5L2.5 8.5Z"/>
-          <circle cx="10.5" cy="5.5" r="1" fill="var(--vela-accent, #22d3a5)"/>
-        </svg>
-        <h2 id="omni-tpsl-modal-title" style="margin:0;font-size:15px;font-weight:700;color:var(--vela-fg-bright, var(--ct-text));letter-spacing:0.3px;">TP / SL Tags Position</h2>
+    <div class="omni-dialog-head">
+      <div class="omni-dialog-head-text">
+        <span style="color: var(--omni-fg-muted); display: inline-flex;">${omniIcon('tag', 15)}</span>
+        <h2 id="omni-tpsl-modal-title" class="omni-dialog-title">TP / SL Tag Alignment</h2>
       </div>
-      <button type="button" id="omni-tpsl-modal-close" aria-label="Close TP/SL alignment dialog" style="background:none;border:none;color:var(--vela-fg-muted, var(--ct-muted));font-size:20px;cursor:pointer;padding:4px 8px;border-radius:4px;line-height:1;">&times;</button>
+      <button type="button" id="omni-tpsl-modal-close" class="omni-dialog-close" aria-label="Close TP/SL alignment dialog">${omniIcon('close', 14)}</button>
     </div>
 
-    <div style="padding:20px;display:flex;flex-direction:column;gap:12px;">
-      <div style="font-size:12px;color:var(--vela-fg-muted, var(--ct-muted));margin-bottom:4px;line-height:1.4;">
-        Select where Take Profit, Stop Loss, and Entry badges are displayed along the chart lines:
+    <div class="omni-dialog-body" style="padding: 8px 18px;">
+      <div class="omni-rows">
+        ${renderAlignRow('left', 'Left', 'Pinned to left side of chart', 'left: 5px')}
+        ${renderAlignRow('middle', 'Center', 'Aligned near chart midpoint', 'left: 50%; margin-left: -10px')}
+        ${renderAlignRow('right', 'Right', 'Next to the price scale', 'right: 5px')}
       </div>
-
-      <label class="omni-align-option" data-align="left" style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border:1px solid ${currentAlign === 'left' ? 'var(--vela-accent, #22d3a5)' : 'var(--vela-border, var(--ct-border))'};background:${currentAlign === 'left' ? 'rgba(34,211,165,0.08)' : 'var(--vela-surface-sunken, var(--ct-bg))'};border-radius:8px;cursor:pointer;transition:all 0.15s ease;">
-        <div style="display:flex;align-items:center;gap:12px;">
-          <input type="radio" name="omni-tag-align" value="left" ${currentAlign === 'left' ? 'checked' : ''} style="accent-color:#22d3a5;cursor:pointer;margin:0;width:16px;height:16px;">
-          <div>
-            <div style="display:flex;align-items:center;gap:6px;">
-              <span style="font-weight:600;font-size:13px;color:var(--vela-fg-bright, var(--ct-text));">All the way to the Left</span>
-              <span style="font-size:10px;font-weight:700;background:rgba(34,211,165,0.2);color:var(--vela-accent, #22d3a5);padding:1px 5px;border-radius:3px;">DEFAULT</span>
-            </div>
-            <div style="font-size:11.5px;color:var(--vela-fg-muted, var(--ct-muted));margin-top:2px;">Tags pinned on the left side of the chart line (left: 20px)</div>
-          </div>
-        </div>
-        <div style="display:inline-flex;align-items:center;padding:2px 8px;background:rgba(8,153,129,0.2);border:1px solid #08998188;border-radius:4px;font-size:10px;color:var(--vela-accent, #22d3a5);font-weight:700;font-family:monospace;">
-          TP +$15.00
-        </div>
-      </label>
-
-      <label class="omni-align-option" data-align="middle" style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border:1px solid ${currentAlign === 'middle' ? 'var(--vela-accent, #22d3a5)' : 'var(--vela-border, var(--ct-border))'};background:${currentAlign === 'middle' ? 'rgba(34,211,165,0.08)' : 'var(--vela-surface-sunken, var(--ct-bg))'};border-radius:8px;cursor:pointer;transition:all 0.15s ease;">
-        <div style="display:flex;align-items:center;gap:12px;">
-          <input type="radio" name="omni-tag-align" value="middle" ${currentAlign === 'middle' ? 'checked' : ''} style="accent-color:#22d3a5;cursor:pointer;margin:0;width:16px;height:16px;">
-          <div>
-            <span style="font-weight:600;font-size:13px;color:var(--vela-fg-bright, var(--ct-text));">Middle</span>
-            <div style="font-size:11.5px;color:var(--vela-fg-muted, var(--ct-muted));margin-top:2px;">Tags centered directly on the chart line (center: 50%)</div>
-          </div>
-        </div>
-        <div style="display:inline-flex;align-items:center;padding:2px 8px;background:rgba(8,153,129,0.2);border:1px solid #08998188;border-radius:4px;font-size:10px;color:var(--vela-accent, #22d3a5);font-weight:700;font-family:monospace;">
-          TP +$15.00
-        </div>
-      </label>
-
-      <label class="omni-align-option" data-align="right" style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border:1px solid ${currentAlign === 'right' ? 'var(--vela-accent, #22d3a5)' : 'var(--vela-border, var(--ct-border))'};background:${currentAlign === 'right' ? 'rgba(34,211,165,0.08)' : 'var(--vela-surface-sunken, var(--ct-bg))'};border-radius:8px;cursor:pointer;transition:all 0.15s ease;">
-        <div style="display:flex;align-items:center;gap:12px;">
-          <input type="radio" name="omni-tag-align" value="right" ${currentAlign === 'right' ? 'checked' : ''} style="accent-color:#22d3a5;cursor:pointer;margin:0;width:16px;height:16px;">
-          <div>
-            <span style="font-weight:600;font-size:13px;color:var(--vela-fg-bright, var(--ct-text));">All the way to the Right</span>
-            <div style="font-size:11.5px;color:var(--vela-fg-muted, var(--ct-muted));margin-top:2px;">Tags placed on the right side next to the price scale (right: 70px)</div>
-          </div>
-        </div>
-        <div style="display:inline-flex;align-items:center;padding:2px 8px;background:rgba(8,153,129,0.2);border:1px solid #08998188;border-radius:4px;font-size:10px;color:var(--vela-accent, #22d3a5);font-weight:700;font-family:monospace;">
-          TP +$15.00
-        </div>
-      </label>
     </div>
 
-    <div style="padding:12px 20px;background:var(--vela-surface, var(--ct-bg));border-top:1px solid var(--vela-border, var(--ct-border));display:flex;justify-content:flex-end;align-items:center;">
-      <button type="button" id="omni-tpsl-modal-ok" style="background:var(--vela-surface-elev, var(--ct-panel));border:1px solid var(--vela-border, var(--ct-border));color:var(--vela-fg-bright, var(--ct-text));padding:6px 18px;border-radius:6px;font-size:13px;font-weight:500;cursor:pointer;">Done</button>
+    <div class="omni-dialog-foot omni-dialog-foot-end">
+      <button type="button" id="omni-tpsl-modal-ok" class="omni-btn omni-btn-primary">Done</button>
     </div>
   `;
 

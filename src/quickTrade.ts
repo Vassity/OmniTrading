@@ -23,6 +23,7 @@ import { playExecutionSound } from './alerts';
 import { escapeHtml } from './utils/html';
 import { normalizeSymbol, roundVolumeToStep } from './utils/symbol';
 import { attachModalLifecycle } from './ui/modal';
+import { omniIcon } from './ui/icons';
 
 interface QuickTradePrefs {
   lots: number;
@@ -311,7 +312,7 @@ export class QuickTradeWidget {
           <span class="omni-qt-lbl">BUY</span>
         </button>
         <button type="button" class="omni-qt-instant-toggle btn-instant-toggle ${this.prefs.instantExecution ? 'active' : ''}" aria-pressed="${this.prefs.instantExecution ? 'true' : 'false'}" title="${this.prefs.instantExecution ? 'One-Click Trading is ON (instant execution)' : 'One-Click Trading is OFF (orders require confirmation)'}">
-          ⚡ 1-Click
+          ${omniIcon('bolt', 10)} 1-Click
         </button>
       </div>
     `;
@@ -469,67 +470,64 @@ export class QuickTradeWidget {
     digits: number;
   }): void {
     const modal = document.createElement('div');
-    modal.className = 'omni-trade-confirm-modal ct-overlay';
-    modal.style.zIndex = '1000';
+    modal.className = 'omni-trade-confirm-modal omni-overlay omni-modal';
 
     const card = document.createElement('div');
-    card.className = 'ct-card';
-    card.style.cssText =
-      'max-width:440px; padding:22px; background:var(--vela-surface-elev, #1a1d24); border: 1px solid var(--vela-border, #263039); border-radius:12px; box-shadow:0 25px 60px rgba(0,0,0,0.65);';
+    card.className = 'omni-dialog';
+    card.style.width = 'min(400px, 94vw)';
 
     const sideLabel = params.side.toUpperCase();
-    const sideColor = params.side === 'buy' ? '#089981' : '#f23645';
+    const sideColor = params.side === 'buy' ? 'var(--omni-pos)' : 'var(--omni-neg)';
+    const confirmBtnClass = params.side === 'buy' ? 'omni-btn-buy' : 'omni-btn-sell';
 
     const registry = BrokerRegistry.getInstance();
     const adapter = registry.getActiveAdapter();
     const account = registry.getActiveAccount();
     const brokerName = escapeHtml(adapter.name.split('(')[0].trim());
     const envRaw = String(account?.environment || 'paper');
+    const envDot = envRaw === 'live' ? 'omni-dot-neg' : envRaw === 'demo' ? 'omni-dot-warn' : 'omni-dot-pos';
     const env = escapeHtml(envRaw.toUpperCase());
     const safeSymbol = escapeHtml(params.symbol);
 
     card.innerHTML = `
-        <header class="ct-header" style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--vela-border, #263039); padding-bottom:12px;">
-          <div>
-            <h2 id="omni-qt-confirm-title" style="margin:0; font-size:16px; font-weight:700; color:var(--vela-fg-bright, #f8fafc); display:flex; align-items:center; gap:8px;">
-              <span>Confirm Order</span>
-              <span style="font-size:11px; padding:2px 6px; border-radius:4px; background:${envRaw === 'live' ? 'rgba(239,68,68,0.2)' : 'rgba(34,211,165,0.15)'}; color:${envRaw === 'live' ? '#ef4444' : 'var(--vela-accent, #22d3a5)'}; font-weight:700;">
-                ${brokerName} (${env})
-              </span>
-            </h2>
-            <p style="margin:3px 0 0 0; font-size:12px; color:var(--vela-fg-muted, #94a3b8);">Manual order execution</p>
-          </div>
-          <button type="button" class="ct-btn-close btn-cancel" aria-label="Close confirmation dialog" style="background:none; border:none; color:var(--vela-fg-muted, #94a3b8); font-size:18px; cursor:pointer;">✕</button>
-        </header>
-
-        <div style="margin:16px 0; display:flex; flex-direction:column; gap:10px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 14px; background:${params.side === 'buy' ? 'rgba(8,153,129,0.12)' : 'rgba(242,54,69,0.12)'}; border:1px solid ${params.side === 'buy' ? 'rgba(8,153,129,0.35)' : 'rgba(242,54,69,0.35)'}; border-radius:6px;">
-            <span style="color:var(--vela-fg-muted, #94a3b8); font-size:13px; font-weight:600;">Action</span>
-            <strong style="color:${sideColor}; font-size:15px; font-weight:800;">${sideLabel} ${escapeHtml(params.lots)} Lots</strong>
-          </div>
-          <div style="display:flex; justify-content:space-between; align-items:center; padding:4px 14px;">
-            <span style="color:var(--vela-fg-muted, #94a3b8); font-size:13px;">Instrument</span>
-            <strong style="color:var(--vela-fg-bright, #f8fafc); font-size:14px;">${safeSymbol}</strong>
-          </div>
-          <div style="display:flex; justify-content:space-between; align-items:center; padding:4px 14px;">
-            <span style="color:var(--vela-fg-muted, #94a3b8); font-size:13px;">Estimated Fill Price</span>
-            <strong style="color:var(--vela-accent, #22d3a5); font-size:14px;">${params.estPrice > 0 ? params.estPrice.toFixed(params.digits) : 'Market Price'}</strong>
+      <div class="omni-dialog-head">
+        <div class="omni-dialog-head-text">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <h2 id="omni-qt-confirm-title" class="omni-dialog-title">Confirm Order</h2>
+            <span class="omni-tag"><span class="omni-dot ${envDot}"></span>${brokerName} · ${env}</span>
           </div>
         </div>
+        <button type="button" class="omni-dialog-close ct-btn-close btn-cancel" aria-label="Close confirmation dialog">${omniIcon('close', 14)}</button>
+      </div>
 
-        <div style="margin:14px 0 6px 0; padding:10px 14px; background:var(--vela-surface-sunken, #0b0e11); border:1px solid var(--vela-border, #263039); border-radius:6px;">
-          <label style="display:flex; align-items:center; gap:8px; font-size:12px; color:var(--vela-fg, #cbd5e1); cursor:pointer; user-select:none;">
-            <input type="checkbox" class="cb-dont-ask-again" />
-            <span>Don't ask again (Enable One-Click Trading)</span>
-          </label>
+      <div class="omni-dialog-body" style="padding: 8px 18px;">
+        <div class="omni-rows">
+          <div class="omni-row">
+            <span class="omni-row-label" style="color: var(--omni-fg-muted);">Action</span>
+            <strong class="omni-num" style="color: ${sideColor}; font-weight: 600;">${sideLabel} ${escapeHtml(params.lots)}</strong>
+          </div>
+          <div class="omni-row">
+            <span class="omni-row-label" style="color: var(--omni-fg-muted);">Instrument</span>
+            <strong style="color: var(--omni-fg-bright);">${safeSymbol}</strong>
+          </div>
+          <div class="omni-row">
+            <span class="omni-row-label" style="color: var(--omni-fg-muted);">Est. Fill</span>
+            <strong class="omni-num" style="color: var(--omni-fg-bright);">${params.estPrice > 0 ? params.estPrice.toFixed(params.digits) : 'Market'}</strong>
+          </div>
+          <div class="omni-row">
+            <label for="omni-qt-dont-ask" class="omni-row-label">Skip confirmation next time</label>
+            <label class="omni-switch">
+              <input id="omni-qt-dont-ask" type="checkbox" class="cb-dont-ask-again" />
+              <span class="omni-switch-track"><span class="omni-switch-thumb"></span></span>
+            </label>
+          </div>
         </div>
+      </div>
 
-        <footer style="display:flex; justify-content:flex-end; gap:10px; margin-top:16px;">
-          <button type="button" class="btn-cancel" style="background:var(--vela-surface-sunken, #0b0e11); color:var(--vela-fg, #cbd5e1); border:1px solid var(--vela-border, #263039); padding:8px 16px; border-radius:6px; cursor:pointer; font-size:13px; font-weight:600;">Cancel</button>
-          <button type="button" class="btn-confirm" style="background:${sideColor}; color:#fff; border:none; padding:8px 20px; border-radius:6px; cursor:pointer; font-size:13px; font-weight:700;">
-            Confirm ${sideLabel}
-          </button>
-        </footer>
+      <div class="omni-dialog-foot omni-dialog-foot-end">
+        <button type="button" class="omni-btn omni-btn-secondary btn-cancel">Cancel</button>
+        <button type="button" class="omni-btn ${confirmBtnClass} btn-confirm">${sideLabel} ${escapeHtml(params.lots)}</button>
+      </div>
     `;
 
     modal.appendChild(card);

@@ -4,85 +4,59 @@
 import { fetchUpdateStatus, openUpdateModal } from './updateModal';
 import { escapeHtml } from '../utils/html';
 import { attachModalLifecycle } from './modal';
+import { omniIcon } from './icons';
 
 export function openAboutModal(): void {
   const backdrop = document.createElement('div');
-  backdrop.className = 'ct-overlay omni-modal';
-  backdrop.style.cssText = `
-    position: fixed;
-    inset: 0;
-    z-index: 1000;
-    background: rgba(4, 7, 10, 0.72);
-    backdrop-filter: blur(4px);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-    color: var(--vela-fg, var(--ct-text));
-  `;
+  backdrop.className = 'omni-overlay omni-modal';
 
   const modal = document.createElement('div');
-  modal.style.cssText = `
-    background: var(--vela-surface-elev, var(--ct-panel));
-    border: 1px solid var(--vela-border, var(--ct-border));
-    border-radius: 12px;
-    width: 480px;
-    max-width: 92vw;
-    box-shadow: 0 20px 40px rgba(0,0,0,0.45);
-    overflow: hidden;
-    animation: omni-fade-in 0.15s ease-out;
-  `;
+  modal.className = 'omni-dialog';
+  modal.style.width = 'min(460px, 92vw)';
 
   modal.innerHTML = `
-    <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid var(--vela-border, var(--ct-border));">
-      <div style="display:flex;align-items:center;gap:10px;">
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="var(--vela-accent, #22d3a5)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="12" cy="12" r="10"></circle>
-          <path d="m8 12 3 3 5-6"></path>
-        </svg>
-        <h2 id="omni-about-title" style="margin:0;font-size:16px;font-weight:700;color:var(--vela-fg-bright, var(--ct-text));letter-spacing:0.3px;">About OmniTrading</h2>
+    <div class="omni-dialog-head">
+      <div class="omni-dialog-head-text">
+        <span style="color: var(--omni-fg-muted); display: inline-flex;">${omniIcon('info', 15)}</span>
+        <h2 id="omni-about-title" class="omni-dialog-title">About OmniTrading</h2>
       </div>
-      <button type="button" id="omni-about-close" aria-label="Close about dialog" style="background:none;border:none;color:var(--vela-fg-muted, var(--ct-muted));font-size:20px;cursor:pointer;padding:4px 8px;border-radius:4px;line-height:1;">&times;</button>
+      <button type="button" id="omni-about-close" class="omni-dialog-close" aria-label="Close about dialog">${omniIcon('close', 14)}</button>
     </div>
 
-    <div style="padding:20px;display:flex;flex-direction:column;gap:16px;font-size:13px;line-height:1.6;color:var(--vela-fg, var(--ct-text));">
-      <div>
-        <div id="omni-about-version" style="font-weight:600;font-size:14px;color:var(--vela-fg-bright, var(--ct-text));margin-bottom:4px;">OmniTrading v0.1.0</div>
-        <div>Fast, local, private, fully customizable broker-neutral trading platform.</div>
-        <div style="margin-top:4px;">
-          Repository: <a href="https://github.com/Vassity/OmniTrading" target="_blank" rel="noopener noreferrer" style="color:var(--vela-accent, #22d3a5);text-decoration:none;font-weight:600;">github.com/Vassity/OmniTrading</a>
+    <div class="omni-dialog-body" style="padding: 8px 18px 14px; gap: 12px; font-size: 12px;">
+      <div class="omni-rows">
+        <div class="omni-row">
+          <span class="omni-row-label" style="color: var(--omni-fg-muted);">Version</span>
+          <span id="omni-about-version" class="omni-num" style="color: var(--omni-fg-bright); font-weight: 500;">0.1.0</span>
+        </div>
+        <div class="omni-row">
+          <span class="omni-row-label" style="color: var(--omni-fg-muted);">Source</span>
+          <a href="https://github.com/Vassity/OmniTrading" target="_blank" rel="noopener noreferrer" style="color: var(--omni-fg-bright); text-decoration: none; display: inline-flex; align-items: center; gap: 4px;">
+            Vassity/OmniTrading ${omniIcon('externalLink', 11)}
+          </a>
+        </div>
+        <div class="omni-row">
+          <span class="omni-row-label" style="color: var(--omni-fg-muted);">Engine</span>
+          <span style="color: var(--omni-fg);">
+            <a href="https://luxalgo.com/vela" target="_blank" rel="noopener noreferrer" style="color: var(--omni-fg-bright); text-decoration: none;">Vela</a> by LuxAlgo · Apache-2.0
+          </span>
+        </div>
+        <div class="omni-row">
+          <span class="omni-row-label" style="color: var(--omni-fg-muted);">License</span>
+          <span style="color: var(--omni-fg);">MIT</span>
         </div>
       </div>
 
-      <div style="border-top:1px solid var(--vela-border, var(--ct-border));padding-top:12px;">
-        <div style="font-weight:600;color:var(--vela-fg-bright, var(--ct-text));margin-bottom:4px;">Charting Engine Attribution</div>
-        <div>
-          Charts powered by <a href="https://luxalgo.com/vela" target="_blank" rel="noopener noreferrer" style="color:var(--vela-accent, #22d3a5);text-decoration:underline;font-weight:600;">Vela</a> (<a href="https://velacharts.dev" target="_blank" rel="noopener noreferrer" style="color:#4f8bff;text-decoration:none;">velacharts.dev</a>), developed by LuxAlgo under the Apache License, Version 2.0.
-        </div>
-        <div style="font-size:12px;color:var(--vela-fg-muted, var(--ct-muted));margin-top:4px;">
-          Vela's visible attribution mark is preserved and displayed on all chart views in compliance with Section 4(d) of the Apache 2.0 License.
-        </div>
-      </div>
-
-      <div style="border-top:1px solid var(--vela-border, var(--ct-border));padding-top:12px;">
-        <div style="font-weight:600;color:var(--vela-fg-bright, var(--ct-text));margin-bottom:4px;">Licenses</div>
-        <div style="font-size:12px;color:var(--vela-fg-muted, var(--ct-muted));">
-          OmniTrading application code is licensed under the <strong style="color:var(--vela-fg, var(--ct-text));">MIT License</strong>.<br/>
-          Third-party components retain their respective licenses (Vela: Apache-2.0, ws: MIT, esbuild: MIT).
-        </div>
-      </div>
-
-      <div style="background:rgba(239,68,68,0.08);border:1px solid rgba(239,68,68,0.28);border-radius:6px;padding:12px;font-size:11.5px;color:#ef4444;line-height:1.5;">
-        <strong style="display:block;margin-bottom:2px;">TRADING RISK DISCLAIMER</strong>
-        Trading financial instruments carries substantial risk of loss. OmniTrading is open-source software provided "AS IS" without warranty of any kind. OmniTrading is not a broker, holds no user funds, and provides no financial advice. Users are solely responsible for all orders executed through their connected accounts.
+      <div class="omni-callout omni-callout-neg">
+        Provided "AS IS" without financial advice. Trading carries substantial risk of loss.
       </div>
     </div>
 
-    <div style="padding:12px 20px;background:var(--vela-surface, var(--ct-bg));border-top:1px solid var(--vela-border, var(--ct-border));display:flex;justify-content:space-between;align-items:center;">
-      <button type="button" id="omni-about-check-update" style="background:rgba(34,211,165,0.12);border:1px solid rgba(34,211,165,0.35);color:var(--vela-accent, #22d3a5);padding:6px 14px;border-radius:6px;font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;">
-        ⚡ Check for Updates
+    <div class="omni-dialog-foot">
+      <button type="button" id="omni-about-check-update" class="omni-btn omni-btn-secondary omni-btn-sm">
+        ${omniIcon('refresh', 12)} Updates
       </button>
-      <button type="button" id="omni-about-ok" style="background:var(--vela-surface-elev, var(--ct-panel));border:1px solid var(--vela-border, var(--ct-border));color:var(--vela-fg, var(--ct-text));padding:6px 18px;border-radius:6px;font-size:13px;font-weight:500;cursor:pointer;">Close</button>
+      <button type="button" id="omni-about-ok" class="omni-btn omni-btn-primary">Close</button>
     </div>
   `;
 

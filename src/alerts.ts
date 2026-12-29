@@ -1,6 +1,7 @@
 import type { VelaWorkspace } from '@luxalgo/vela/workspace';
 import { escapeHtml } from './utils/html';
 import { attachModalLifecycle } from './ui/modal';
+import { omniIcon } from './ui/icons';
 
 let sharedAudioCtx: AudioContext | null = null;
 function getAudioContext(): AudioContext | null {
@@ -463,26 +464,26 @@ export function showOmniAlertPopup(
   popup.innerHTML = `
     <div class="omni-alert-popup-head">
       <div style="display:flex; align-items:center; gap:8px;">
-        <span class="omni-alert-icon">🔔</span>
+        <span style="color: var(--omni-fg-muted); display: inline-flex;">${omniIcon('bell', 14)}</span>
         <span class="omni-alert-sym">${safeSymbol}</span>
-        <span class="omni-alert-badge">ALERT TRIGGERED</span>
+        <span class="omni-tag"><span class="omni-dot omni-dot-warn"></span>Triggered</span>
       </div>
-      <button type="button" class="omni-alert-close" aria-label="Dismiss alert" title="Dismiss">✕</button>
+      <button type="button" class="omni-icon-btn omni-alert-close" aria-label="Dismiss alert" title="Dismiss">${omniIcon('close', 12)}</button>
     </div>
     <div class="omni-alert-popup-body">
       <div class="omni-alert-desc">
-        Price ${directionText} target level of <strong>${alert.targetPrice.toFixed(5)}</strong>
+        Price ${directionText} <strong class="omni-num">${alert.targetPrice.toFixed(5)}</strong>
       </div>
       <div class="omni-alert-details">
-        <span>Trigger Price: <strong>${currentPrice.toFixed(5)}</strong></span>
-        <span>Time: ${new Date().toLocaleTimeString()}</span>
+        <span>Fill <strong class="omni-num">${currentPrice.toFixed(5)}</strong></span>
+        <span class="omni-num">${new Date().toLocaleTimeString()}</span>
       </div>
     </div>
     <div class="omni-alert-popup-foot">
-      <button type="button" class="omni-alert-btn omni-alert-btn-replay">🔊 Replay</button>
-      <button type="button" class="omni-alert-btn omni-alert-btn-restart">Restart Alert</button>
-      <button type="button" class="omni-alert-btn omni-alert-btn-edit">Edit</button>
-      <button type="button" class="omni-alert-btn omni-alert-btn-dismiss">Dismiss</button>
+      <button type="button" class="omni-btn omni-btn-ghost omni-btn-xs omni-alert-btn-replay">${omniIcon('volume', 11)} Replay</button>
+      <button type="button" class="omni-btn omni-btn-secondary omni-btn-xs omni-alert-btn-restart">Restart</button>
+      <button type="button" class="omni-btn omni-btn-secondary omni-btn-xs omni-alert-btn-edit">Edit</button>
+      <button type="button" class="omni-btn omni-btn-primary omni-btn-xs omni-alert-btn-dismiss">Dismiss</button>
     </div>
   `;
 
@@ -525,31 +526,36 @@ export function openAlertEditPrompt(
   toast?: (msg: string) => void,
 ): void {
   const modal = document.createElement('div');
-  modal.className = 'ct-overlay';
+  modal.className = 'omni-overlay';
   const card = document.createElement('div');
-  card.className = 'ct-card';
-  card.style.maxWidth = '380px';
+  card.className = 'omni-dialog';
+  card.style.width = 'min(360px, 94vw)';
 
   card.innerHTML = `
-      <header class="ct-head">
-        <div class="ct-mark" style="background: linear-gradient(135deg, #f59e0b, #ef4444);">⏰</div>
+    <div class="omni-dialog-head">
+      <div class="omni-dialog-head-text">
+        <span style="color: var(--omni-fg-muted); display: inline-flex;">${omniIcon('bell', 14)}</span>
         <div>
-          <h1 id="omni-alert-edit-title">Edit Alert Price</h1>
-          <p>${escapeHtml(alert.symbol)} alert target</p>
+          <h2 id="omni-alert-edit-title" class="omni-dialog-title">Edit Alert</h2>
+          <p class="omni-dialog-sub">${escapeHtml(alert.symbol)}</p>
         </div>
-      </header>
-      <div style="margin: 18px 0; display:flex; flex-direction:column; gap:8px;">
-        <label for="omni-edit-price-val" style="font-size:12px; color:var(--vela-fg-muted, #94a3b8); font-weight:600;">Target Price</label>
-        <input type="number" step="0.00001" id="omni-edit-price-val" class="alert-price-input" value="${alert.targetPrice.toFixed(5)}" style="width:100%; font-size:14px; padding:8px 12px;" />
-        <div class="omni-edit-error" role="alert" style="font-size:11px; color:#ef4444; min-height:14px;"></div>
       </div>
-      <footer class="ct-actions" style="display:flex; justify-content:space-between; align-items:center;">
-        <button type="button" class="ct-btn ct-btn-danger btn-del">Remove</button>
-        <div style="display:flex; gap:8px;">
-          <button type="button" class="ct-btn ct-btn-ghost btn-cancel">Cancel</button>
-          <button type="button" class="ct-btn ct-btn-primary btn-save">Save</button>
-        </div>
-      </footer>
+      <button type="button" class="omni-dialog-close btn-cancel" aria-label="Close">${omniIcon('close', 14)}</button>
+    </div>
+    <div class="omni-dialog-body">
+      <div class="omni-field">
+        <label for="omni-edit-price-val" class="omni-field-label">Target price</label>
+        <input type="number" step="0.00001" id="omni-edit-price-val" class="omni-input omni-num" value="${alert.targetPrice.toFixed(5)}" style="width: 100%;" />
+      </div>
+      <div class="omni-edit-error" role="alert" style="font-size: 11px; color: var(--omni-neg);"></div>
+    </div>
+    <div class="omni-dialog-foot">
+      <button type="button" class="omni-btn omni-btn-danger omni-btn-sm btn-del">Remove</button>
+      <div style="display: flex; gap: 8px;">
+        <button type="button" class="omni-btn omni-btn-secondary btn-cancel">Cancel</button>
+        <button type="button" class="omni-btn omni-btn-primary btn-save">Save</button>
+      </div>
+    </div>
   `;
 
   modal.appendChild(card);
@@ -565,7 +571,7 @@ export function openAlertEditPrompt(
     initialFocus: input,
   });
 
-  card.querySelector('.btn-cancel')?.addEventListener('click', close);
+  modal.querySelectorAll('.btn-cancel').forEach((b) => b.addEventListener('click', close));
 
   card.querySelector('.btn-del')?.addEventListener('click', () => {
     removeAlert(alert.id, workspace);
@@ -601,7 +607,7 @@ export function openAlertEditPrompt(
         }
       });
     }
-    toast?.(`🔔 Alert updated to ${newPrice.toFixed(5)}`);
+    toast?.(`Alert updated to ${newPrice.toFixed(5)}`);
     close();
   });
 }
@@ -799,10 +805,10 @@ function showFloatingAlertPill(
   const pill = document.createElement('div');
   pill.className = 'omni-alert-inline-pill';
   pill.innerHTML = `
-    <span class="omni-pill-icon">⏰</span>
-    <span class="omni-pill-text">${escapeHtml(alert.symbol)} ${alert.targetPrice.toFixed(5)}</span>
-    <button type="button" class="omni-pill-btn omni-pill-edit" aria-label="Edit Alert Price" title="Edit Price">⚙️</button>
-    <button type="button" class="omni-pill-btn omni-pill-del" aria-label="Remove Alert" title="Remove Alert">✕</button>
+    <span style="color: var(--omni-fg-muted); display: inline-flex;">${omniIcon('bell', 12)}</span>
+    <span class="omni-pill-text omni-num">${escapeHtml(alert.symbol)} ${alert.targetPrice.toFixed(5)}</span>
+    <button type="button" class="omni-pill-btn omni-pill-edit" aria-label="Edit Alert Price" title="Edit Price">${omniIcon('edit', 11)}</button>
+    <button type="button" class="omni-pill-btn omni-pill-del" aria-label="Remove Alert" title="Remove Alert">${omniIcon('close', 11)}</button>
   `;
 
   pill.querySelector('.omni-pill-edit')?.addEventListener('click', (e) => {
@@ -828,10 +834,10 @@ export function openManageAlertsModal(
   toast: (msg: string) => void,
 ): void {
   const modal = document.createElement('div');
-  modal.className = 'ct-overlay';
+  modal.className = 'omni-overlay omni-modal';
   const card = document.createElement('div');
-  card.className = 'ct-card';
-  card.style.maxWidth = '540px';
+  card.className = 'omni-dialog';
+  card.style.width = 'min(520px, 94vw)';
   modal.appendChild(card);
   document.body.appendChild(modal);
 
@@ -849,58 +855,59 @@ export function openManageAlertsModal(
 
     const rowsHtml =
       alerts.length === 0
-        ? `<div style="text-align:center; padding:30px 10px; color:var(--vela-fg-muted, #94a3b8); font-size:13px;">
-            No active alerts.<br />Right-click anywhere on a chart or press <kbd style="background:var(--vela-surface-sunken, #1e293b); padding:2px 6px; border-radius:4px;">Alt+A</kbd> to place an alert line at your mouse cursor.
+        ? `<div class="omni-empty" style="min-height: 120px;">
+            <div class="omni-empty-icon">${omniIcon('bell', 18)}</div>
+            <div class="omni-empty-title">No active alerts</div>
+            <div class="omni-empty-sub">Right-click any chart or press <kbd class="omni-tag omni-num">Alt+A</kbd> to place an alert.</div>
           </div>`
-        : alerts
+        : `<div class="omni-rows">` + alerts
             .map((alert) => {
-              const statusClass = alert.triggered ? 'status-triggered' : 'status-active';
-              const statusText = alert.triggered ? 'TRIGGERED' : 'ACTIVE';
+              const dotCls = alert.triggered ? 'omni-dot-muted' : 'omni-dot-warn';
+              const statusText = alert.triggered ? 'Triggered' : 'Active';
               const safeId = escapeHtml(alert.id);
               return `
-              <div class="alert-item-row" data-id="${safeId}">
-                <div style="display:flex; align-items:center; gap:10px;">
-                  <strong style="font-size:14px; letter-spacing:0.04em;">${escapeHtml(alert.symbol)}</strong>
-                  <span class="alert-chip ${statusClass}">${statusText}</span>
-                </div>
+              <div class="omni-row alert-item-row" data-id="${safeId}" style="padding: 8px 0;">
                 <div style="display:flex; align-items:center; gap:8px;">
-                  <input type="number" step="0.00001" class="alert-price-input" aria-label="Target price for ${escapeHtml(alert.symbol)}" value="${alert.targetPrice.toFixed(5)}" style="width:110px;" />
-                  <button type="button" class="ct-btn ct-btn-ghost btn-save-price" style="padding:4px 8px; font-size:11px;" title="Update Price">Save</button>
-                  <button type="button" class="ct-btn ct-btn-danger btn-del-alert" style="padding:4px 8px; font-size:11px;" aria-label="Delete alert" title="Delete Alert">✕</button>
+                  <strong style="font-size:12.5px; font-weight:600; color:var(--omni-fg-bright);">${escapeHtml(alert.symbol)}</strong>
+                  <span class="omni-tag"><span class="omni-dot ${dotCls}"></span>${statusText}</span>
+                </div>
+                <div style="display:flex; align-items:center; gap:6px;">
+                  <input type="number" step="0.00001" class="omni-input omni-num alert-price-input" aria-label="Target price for ${escapeHtml(alert.symbol)}" value="${alert.targetPrice.toFixed(5)}" style="width:116px; height: 26px;" />
+                  <button type="button" class="omni-btn omni-btn-secondary omni-btn-xs btn-save-price" title="Update Price">Save</button>
+                  <button type="button" class="omni-icon-btn btn-del-alert" aria-label="Delete alert" title="Delete Alert">${omniIcon('close', 12)}</button>
                 </div>
               </div>
             `;
             })
-            .join('');
+            .join('') + `</div>`;
 
     card.innerHTML = `
-        <header class="ct-head">
-          <div class="ct-mark" style="background: linear-gradient(135deg, #f59e0b, #ef4444);">🔔</div>
-          <div>
-            <h1 id="omni-alerts-modal-title">Price Alerts &amp; Alarms</h1>
-            <p>Precision price crossing alerts with audio playback.</p>
-          </div>
-        </header>
-
-        <div class="omni-alerts-error" role="alert" style="font-size:12px; color:#ef4444; min-height:0; margin-bottom:6px;"></div>
-
-        <div style="max-height: 340px; overflow-y: auto; display:flex; flex-direction:column; gap:8px; margin-bottom:18px;">
-          ${rowsHtml}
+      <div class="omni-dialog-head">
+        <div class="omni-dialog-head-text">
+          <span style="color: var(--omni-fg-muted); display: inline-flex;">${omniIcon('bell', 15)}</span>
+          <h2 id="omni-alerts-modal-title" class="omni-dialog-title">Alerts</h2>
         </div>
+        <button type="button" class="omni-dialog-close btn-close" aria-label="Close alerts dialog">${omniIcon('close', 14)}</button>
+      </div>
 
-        <footer class="ct-actions" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-          <button type="button" class="ct-btn ct-btn-ghost btn-test-sound" style="color:#f59e0b;">🔊 Test Sound</button>
-          <div style="display:flex; gap:8px; align-items:center;">
-            ${
-              clearConfirmArmed
-                ? `<span style="font-size:11px; color:#ef4444;">Clear all?</span>
-                   <button type="button" class="ct-btn ct-btn-danger btn-confirm-clear-all" style="padding:4px 10px; font-size:11px;">Yes</button>
-                   <button type="button" class="ct-btn ct-btn-ghost btn-abort-clear-all" style="padding:4px 10px; font-size:11px;">No</button>`
-                : `<button type="button" class="ct-btn ct-btn-ghost btn-clear-all" style="color:#ef4444;">Clear All</button>`
-            }
-            <button type="button" class="ct-btn ct-btn-primary btn-close">Done</button>
-          </div>
-        </footer>
+      <div class="omni-dialog-body" style="padding: 8px 18px; max-height: 360px;">
+        <div class="omni-alerts-error" role="alert" style="font-size:11.5px; color:var(--omni-neg);"></div>
+        ${rowsHtml}
+      </div>
+
+      <div class="omni-dialog-foot">
+        <button type="button" class="omni-btn omni-btn-ghost omni-btn-sm btn-test-sound">${omniIcon('volume', 12)} Test sound</button>
+        <div style="display:flex; gap:8px; align-items:center;">
+          ${
+            clearConfirmArmed
+              ? `<span style="font-size:11px; color:var(--omni-neg);">Clear all?</span>
+                 <button type="button" class="omni-btn omni-btn-danger-solid omni-btn-xs btn-confirm-clear-all">Yes</button>
+                 <button type="button" class="omni-btn omni-btn-ghost omni-btn-xs btn-abort-clear-all">No</button>`
+              : `<button type="button" class="omni-btn omni-btn-ghost omni-btn-sm btn-clear-all" style="color:var(--omni-fg-muted);">Clear all</button>`
+          }
+          <button type="button" class="omni-btn omni-btn-primary btn-close">Done</button>
+        </div>
+      </div>
     `;
 
     const errEl = card.querySelector('.omni-alerts-error') as HTMLElement;
@@ -948,7 +955,7 @@ export function openManageAlertsModal(
               }
             });
           }
-          toast(`🔔 Alert updated to ${newPrice.toFixed(5)}`);
+          toast(`Alert updated to ${newPrice.toFixed(5)}`);
           renderContent();
         }
       });
@@ -978,7 +985,7 @@ export function openManageAlertsModal(
       renderContent();
     });
 
-    card.querySelector('.btn-close')?.addEventListener('click', close);
+    card.querySelectorAll('.btn-close').forEach((b) => b.addEventListener('click', close));
   };
 
   renderContent();

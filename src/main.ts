@@ -80,6 +80,8 @@ import { TradingPanel } from './ui/tradingPanel';
 
 import { BrokerRegistry } from './brokers/registry';
 import { openBrokerModal } from './ui/brokerModal';
+import { installOmniDesignSystem } from './ui/designSystem';
+import { omniIcon } from './ui/icons';
 import * as api from './api';
 import { loadPrefs, savePrefs } from './config';
 import { escapeHtml } from './utils/html';
@@ -364,7 +366,7 @@ try {
   registerWidgetAction({
     id: 'duplicate-chart',
     target: 'context:body',
-    label: '⧉ Duplicate Chart (Split View)',
+    label: 'Duplicate Chart (Split View)',
     order: -40,
     run: () => {
       if (workspace) {
@@ -376,7 +378,7 @@ try {
   registerWidgetAction({
     id: 'close-chart',
     target: 'context:body',
-    label: '✕ Close Chart',
+    label: 'Close Chart',
     order: -39.5,
     when: () => {
       return Boolean(workspace && workspace.cells().length > 1);
@@ -391,7 +393,7 @@ try {
   registerWidgetAction({
     id: 'duplicate-indicator',
     target: 'context:body',
-    label: '⧉ Duplicate Indicator',
+    label: 'Duplicate Indicator',
     order: -39,
     when: () => {
       const active = workspace?.active;
@@ -418,7 +420,7 @@ try {
   registerWidgetAction({
     id: 'duplicate-drawing',
     target: 'context:body',
-    label: '📋 Duplicate Drawing',
+    label: 'Duplicate Drawing',
     order: -38,
     when: (ctx: any) => {
       const d = ctx?.chart?.drawings;
@@ -439,7 +441,7 @@ try {
   registerWidgetAction({
     id: 'set-price-alert',
     target: 'context:body',
-    label: '⏰ Add Alert at Price (Alt+A)',
+    label: 'Add Alert at Price (Alt+A)',
     order: -35,
     run: (ctx: any) => {
       const activeCell = workspace?.active;
@@ -453,7 +455,7 @@ try {
         activeChart.getVisibleRange()?.to;
 
       if (!price || isNaN(price)) {
-        showToast('⚠️ Could not detect price at cursor');
+        showToast('Could not detect price at cursor');
         return;
       }
 
@@ -462,14 +464,14 @@ try {
 
       addAlert(symbol, price, price, drawing?.id, activeCell?.id);
       playOmniAlertSound();
-      showToast(`⏰ Alert set for ${symbol} at ${price.toFixed(5)} (Drag line to adjust)`);
+      showToast(`Alert set for ${symbol} at ${price.toFixed(5)} (drag line to adjust)`);
     },
   });
 
   registerWidgetAction({
     id: 'set-price-alert-axis',
     target: 'context:price-axis',
-    label: '⏰ Add Alert (Alt+A)',
+    label: 'Add Alert (Alt+A)',
     order: -90,
     run: (ctx: any) => {
       const activeCell = workspace?.active;
@@ -488,14 +490,14 @@ try {
 
       addAlert(symbol, price, price, drawing?.id, activeCell?.id);
       playOmniAlertSound();
-      showToast(`⏰ Alert set for ${symbol} at ${price.toFixed(5)}`);
+      showToast(`Alert set for ${symbol} at ${price.toFixed(5)}`);
     },
   });
 
   registerWidgetAction({
     id: 'omni-hline',
     target: 'context:body',
-    label: '― Horizontal Line (Alt+H)',
+    label: 'Horizontal Line (Alt+H)',
     order: -33,
     run: (ctx: any) => {
       const activeCell = workspace?.active;
@@ -512,14 +514,14 @@ try {
         anchors: [{ time: Date.now(), price }],
         style: { lineColor: '#ffffff', lineWidth: 1, lineStyle: 'solid' },
       });
-      showToast(`― Horizontal line at ${price.toFixed(5)}`);
+      showToast(`Horizontal line at ${price.toFixed(5)}`);
     },
   });
 
   registerWidgetAction({
     id: 'vela-clean-view',
     target: 'context:body',
-    label: '✨ Reset Chart / Clean View (Alt+R)',
+    label: 'Reset Chart / Clean View (Alt+R)',
     order: -32,
     run: () => {
       if (workspace) {
@@ -532,7 +534,7 @@ try {
   registerWidgetAction({
     id: 'vela-fav-bar-toggle',
     target: 'context:body',
-    label: '⭐ Toggle Favorite Drawings Bar',
+    label: 'Toggle Favorite Drawings Bar',
     order: -31,
     run: () => {
       window.dispatchEvent(new CustomEvent('vela:toggle-favorites-bar'));
@@ -542,7 +544,7 @@ try {
   registerWidgetAction({
     id: 'manage-price-alerts',
     target: 'context:body',
-    label: '⚙️ Manage Alerts (Alarms)...',
+    label: 'Manage Alerts...',
     order: -30,
     run: () => {
       if (workspace) {
@@ -554,7 +556,7 @@ try {
   registerWidgetAction({
     id: 'open-pine-editor',
     target: 'context:body',
-    label: '</> Pine Script Code Editor (Alt+P)',
+    label: 'Pine Script Code Editor (Alt+P)',
     order: -29,
     run: () => {
       pineEditor.open();
@@ -564,7 +566,7 @@ try {
   registerWidgetAction({
     id: 'omni.custom-timeframe-context',
     target: 'context:body',
-    label: '⏱️ Custom Timeframe (Ticks, Sec, Range)...',
+    label: 'Custom Timeframe...',
     order: -28,
     run: () => {
       openCustomTimeframeModal((canonical) => {
@@ -579,7 +581,7 @@ try {
   registerWidgetAction({
     id: 'omni.quad-theme-palette-context',
     target: 'context:body',
-    label: '🎨 4-Chart Multi-Theme Quad Layout...',
+    label: 'Multi-Theme Quad Layout...',
     order: -28,
     run: () => {
       if (workspace) {
@@ -591,7 +593,7 @@ try {
   registerWidgetAction({
     id: 'omni.orderflow-quad-context',
     target: 'context:body',
-    label: '📊 Load Order Flow Quad Layout (4-in-1)...',
+    label: 'Order Flow Quad Layout (4-in-1)...',
     order: -27,
     run: () => {
       if (workspace) {
@@ -603,7 +605,7 @@ try {
   registerWidgetAction({
     id: 'omni.tpsl-tag-align-context',
     target: 'context:body',
-    label: '🏷️ TP/SL Tags Position (Left / Middle / Right)...',
+    label: 'TP/SL Tags Position...',
     order: -26,
     run: () => {
       openTagAlignmentModal((align) => {
@@ -616,7 +618,7 @@ try {
   registerWidgetAction({
     id: 'omni.about-menu',
     target: 'context:body',
-    label: 'ℹ About OmniTrading...',
+    label: 'About OmniTrading...',
     order: 100,
     run: () => {
       openAboutModal();
@@ -653,9 +655,9 @@ const indDialogObserver = new MutationObserver((mutations) => {
           if (header && !header.querySelector('.btn-open-pine-editor')) {
             const btn = document.createElement('button');
             btn.type = 'button';
-            btn.className = 'btn-open-pine-editor';
-            btn.textContent = '+ Pine Script Editor';
-            btn.style.cssText = 'margin-left: auto; margin-right: 12px; background: rgba(56, 189, 248, 0.15); border: 1px solid rgba(56, 189, 248, 0.3); color: #38bdf8; font-size: 11px; font-weight: 600; padding: 4px 10px; border-radius: 4px; cursor: pointer;';
+            btn.className = 'btn-open-pine-editor omni-btn omni-btn-secondary omni-btn-xs';
+            btn.innerHTML = `${omniIcon('code', 11)}<span>Pine Editor</span>`;
+            btn.style.cssText = 'margin-left:auto;margin-right:10px;';
             btn.onclick = (e) => {
               e.stopPropagation();
               pineEditor.open();
@@ -869,30 +871,34 @@ function checkRiskDisclaimer(): void {
   if (accepted === 'true') return;
 
   const modal = document.createElement('div');
-  modal.className = 'ct-overlay omni-modal';
+  modal.className = 'omni-overlay omni-modal';
   modal.style.zIndex = '1000';
 
   modal.innerHTML = `
-    <div class="ct-card" style="max-width: 520px; background: var(--vela-surface-elev, var(--ct-panel)); border: 1px solid var(--vela-border, var(--ct-border)); border-radius: 12px; padding: 24px; box-shadow: 0 25px 60px rgba(0,0,0,0.45);">
-      <header style="display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--vela-border, var(--ct-border)); padding-bottom: 14px;">
-        <div style="font-size: 24px;">⚖️</div>
-        <div>
-          <h2 style="margin: 0; font-size: 17px; color: var(--vela-fg-bright, var(--ct-text)); font-weight: 700;">Trading Risk Disclaimer</h2>
-          <p style="margin: 2px 0 0; font-size: 12px; color: var(--vela-fg-muted, var(--ct-muted));">Please read carefully before using OmniTrading</p>
+    <div class="omni-dialog" style="width:min(480px,94vw);" role="dialog" aria-modal="true" aria-labelledby="omni-risk-title">
+      <div class="omni-dialog-head">
+        <div class="omni-dialog-head-text">
+          <span style="display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:var(--omni-radius-md);background:var(--omni-bg-hover);border:1px solid var(--omni-border-subtle);color:var(--omni-fg-bright);flex:none;">${omniIcon('shield', 14)}</span>
+          <div>
+            <h2 id="omni-risk-title" class="omni-dialog-title">Trading Risk Disclaimer</h2>
+            <p class="omni-dialog-sub">Read carefully before using OmniTrading</p>
+          </div>
         </div>
-      </header>
-
-      <div style="margin: 16px 0; font-size: 13px; color: var(--vela-fg, var(--ct-text)); line-height: 1.5; display: flex; flex-direction: column; gap: 10px;">
-        <p style="margin:0;">Trading financial instruments (forex, stocks, crypto, commodities, futures) involves substantial risk of loss and is not suitable for every investor. You may lose all or more of your initial capital.</p>
-        <p style="margin:0;">OmniTrading is an open-source software tool provided on an <strong>"AS IS"</strong> basis without warranty of any kind. OmniTrading is <strong>not a broker</strong>, does not hold custody of funds, and does not provide financial or investment advice.</p>
-        <p style="margin:0;">You are solely responsible for all orders, trades, and broker credentials. Always test your strategies using Paper Trading before considering live execution.</p>
       </div>
 
-      <footer style="display: flex; justify-content: flex-end; margin-top: 18px;">
-        <button type="button" class="btn-accept-risk" style="padding: 10px 22px; background: var(--vela-accent, #22d3a5); color: #0b0e11; border: none; border-radius: 6px; font-weight: 700; font-size: 13px; cursor: pointer;">
+      <div class="omni-dialog-body" style="font-size:12.5px;line-height:1.55;color:var(--omni-fg);gap:10px;">
+        <p style="margin:0;">Trading financial instruments (forex, stocks, crypto, commodities, futures) involves substantial risk of loss and is not suitable for every investor. You may lose all or more of your initial capital.</p>
+        <div class="omni-callout">
+          OmniTrading is an open-source software tool provided <strong>"AS IS"</strong> without warranty of any kind. It is <strong>not a broker</strong>, does not hold custody of funds, and does not provide financial advice.
+        </div>
+        <p style="margin:0;color:var(--omni-fg-muted);font-size:12px;">You are solely responsible for all orders, trades, and broker credentials. Test strategies with Paper Trading before live execution.</p>
+      </div>
+
+      <div class="omni-dialog-foot omni-dialog-foot-end">
+        <button type="button" class="btn-accept-risk omni-btn omni-btn-primary">
           I Understand &amp; Accept
         </button>
-      </footer>
+      </div>
     </div>
   `;
 
@@ -907,6 +913,7 @@ function checkRiskDisclaimer(): void {
 // ---- Application Mounting -------------------------------------------------
 
 async function mountApp(initialSymbol?: string, initialTf?: string): Promise<void> {
+  installOmniDesignSystem();
   const app = document.getElementById('app') || document.body;
   if (!document.getElementById('chart')) {
     app.innerHTML = '<div id="chart" style="width:100%;height:100%;"></div>';
@@ -920,7 +927,7 @@ async function mountApp(initialSymbol?: string, initialTf?: string): Promise<voi
   } catch (err) {
     sessionInitFailed = true;
     console.warn('[omni] Failed to fetch initial session token:', err);
-    showToast('⚠️ Local API session unavailable — trading safety controls cannot be verified.', 5000);
+    showToast('Local API session unavailable — trading safety controls cannot be verified.', 5000);
   }
 
   const registry = BrokerRegistry.getInstance();
@@ -1248,18 +1255,20 @@ function mountTickCounter(topbarRight: HTMLElement): void {
       padding: 0 8px;
       height: 26px;
       line-height: 26px;
-      border-radius: 4px;
-      background: rgba(34, 211, 165, 0.12);
-      border: 1px solid rgba(34, 211, 165, 0.3);
-      color: #22d3a5;
+      border-radius: 5px;
+      background: var(--omni-bg-input, rgba(255, 255, 255, 0.03));
+      border: 1px solid var(--vela-border, #2a2b30);
+      color: var(--omni-fg, #d1d4dc);
+      font-family: var(--omni-mono, ui-monospace, monospace);
+      font-variant-numeric: tabular-nums;
       font-size: 11px;
-      font-weight: 600;
+      font-weight: 500;
       white-space: nowrap;
       margin-right: 4px;
       user-select: none;
-      transition: all 0.15s ease;
+      flex: none;
     `;
-    tickCounterChip.innerHTML = `<span>⚡</span><span class="omni-tick-text">0 / 100 Ticks</span>`;
+    tickCounterChip.innerHTML = `<span style="color:var(--omni-fg-muted,#868a96);display:inline-flex;">${omniIcon('bolt', 11)}</span><span class="omni-tick-text">0 / 100 Ticks</span>`;
 
     if (!tickCounterBound) {
       tickCounterBound = true;
@@ -1309,7 +1318,7 @@ function mountTopbarControls(retries = 20): void {
           sessionInitFailed = false;
           isKillSwitchActive = res.killSwitchActive;
           updateKillSwitchUI();
-          showToast(isKillSwitchActive ? '🛑 Trading Kill Switch ACTIVATED' : '✅ Trading Kill Switch Deactivated');
+          showToast(isKillSwitchActive ? 'Trading Kill Switch activated' : 'Trading Kill Switch deactivated');
         } catch (err: any) {
           showToast('Error toggling kill switch: ' + err.message);
         }
@@ -1364,6 +1373,10 @@ function mountTopbarControls(retries = 20): void {
 
 function updateKillSwitchUI(): void {
   if (!killSwitchBtn) return;
+  const activeBg = 'var(--omni-neg-soft, rgba(239, 68, 68, 0.12))';
+  const idleBg = 'var(--omni-bg-input, rgba(255, 255, 255, 0.03))';
+  const activeBorder = 'rgba(239, 68, 68, 0.36)';
+  const idleBorder = 'var(--vela-border, #2a2b30)';
   killSwitchBtn.style.cssText = `
     all: unset;
     cursor: pointer;
@@ -1371,47 +1384,46 @@ function updateKillSwitchUI(): void {
     height: 26px;
     line-height: 26px;
     padding: 0 8px;
-    border-radius: 4px;
+    border-radius: 5px;
     margin-right: 4px;
-    background: ${isKillSwitchActive ? 'rgba(242, 54, 69, 0.12)' : 'rgba(255, 255, 255, 0.03)'};
-    color: ${isKillSwitchActive ? '#fca5a5' : 'var(--vela-fg, #d1d4dc)'};
-    border: 1px solid ${isKillSwitchActive ? 'rgba(242, 54, 69, 0.4)' : 'var(--vela-border, #2a2b30)'};
+    background: ${isKillSwitchActive ? activeBg : idleBg};
+    color: ${isKillSwitchActive ? 'var(--omni-neg, #ef4444)' : 'var(--vela-fg, #d1d4dc)'};
+    border: 1px solid ${isKillSwitchActive ? activeBorder : idleBorder};
     display: inline-flex;
     align-items: center;
     gap: 6px;
     white-space: nowrap;
     font-size: 11px;
     font-weight: 500;
-    transition: all 0.15s ease;
+    transition: background 100ms ease, border-color 100ms ease;
     user-select: none;
     flex: none;
   `;
   killSwitchBtn.onmouseenter = () => {
-    killSwitchBtn!.style.background = isKillSwitchActive ? 'rgba(242, 54, 69, 0.18)' : 'var(--vela-hover, rgba(255, 255, 255, 0.06))';
-    killSwitchBtn!.style.borderColor = isKillSwitchActive ? 'rgba(242, 54, 69, 0.6)' : 'rgba(255, 255, 255, 0.16)';
+    killSwitchBtn!.style.background = isKillSwitchActive ? 'rgba(239, 68, 68, 0.18)' : 'var(--omni-bg-hover, rgba(255, 255, 255, 0.06))';
+    killSwitchBtn!.style.borderColor = isKillSwitchActive ? 'rgba(239, 68, 68, 0.55)' : 'var(--omni-border-strong, rgba(255, 255, 255, 0.16))';
   };
   killSwitchBtn.onmouseleave = () => {
-    killSwitchBtn!.style.background = isKillSwitchActive ? 'rgba(242, 54, 69, 0.12)' : 'rgba(255, 255, 255, 0.03)';
-    killSwitchBtn!.style.borderColor = isKillSwitchActive ? 'rgba(242, 54, 69, 0.4)' : 'var(--vela-border, #2a2b30)';
+    killSwitchBtn!.style.background = isKillSwitchActive ? activeBg : idleBg;
+    killSwitchBtn!.style.borderColor = isKillSwitchActive ? activeBorder : idleBorder;
   };
 
   if (isKillSwitchActive) {
     killSwitchBtn.innerHTML = `
-      <span style="width:6px; height:6px; border-radius:50%; background:#f23645; display:inline-block; flex:none;"></span>
-      <span style="color:#f87171; font-weight:600;">Kill Switch Active</span>
+      <span class="omni-dot omni-dot-neg"></span>
+      <span style="color:var(--omni-neg,#ef4444);font-weight:600;">Kill Switch</span>
     `;
     killSwitchBtn.title = 'Trading is HALTED by Kill Switch. Click to resume trading.';
   } else if (sessionInitFailed) {
     killSwitchBtn.innerHTML = `
-      <span style="width:6px; height:6px; border-radius:50%; background:#f59e0b; display:inline-block; flex:none;"></span>
-      <span style="color:#fbbf24; font-weight:600;">Session Offline</span>
+      <span class="omni-dot omni-dot-warn"></span>
+      <span style="color:var(--omni-warn,#eab308);font-weight:600;">Offline</span>
     `;
     killSwitchBtn.title = 'Local API session could not be verified. Check server status and refresh.';
   } else {
     killSwitchBtn.innerHTML = `
-      <span style="width:6px; height:6px; border-radius:50%; background:#10b981; display:inline-block; flex:none;"></span>
-      <span style="color:var(--vela-fg-muted, #868a96);">Trading</span>
-      <span style="color:var(--vela-fg, #d1d4dc); font-weight:600;">Active</span>
+      <span class="omni-dot omni-dot-pos"></span>
+      <span style="color:var(--omni-fg,#d1d4dc);font-weight:500;">Live Guard</span>
     `;
     killSwitchBtn.title = 'Trading Guardrails Active. Click to trigger emergency Kill Switch.';
   }
@@ -1424,7 +1436,7 @@ function updateBrokerChipUI(): void {
   const account = registry.getActiveAccount();
 
   const env = account?.environment || 'paper';
-  const envColor = env === 'live' ? '#ef4444' : env === 'demo' ? '#f59e0b' : '#38bdf8';
+  const dotClass = env === 'live' ? 'omni-dot-neg' : env === 'demo' ? 'omni-dot-warn' : 'omni-dot-info';
 
   const brokerName = adapter.name.split('(')[0].trim();
   const accNum = account ? `#${account.accountNumber}` : 'Demo';
@@ -1439,31 +1451,31 @@ function updateBrokerChipUI(): void {
     align-items: center;
     gap: 6px;
     padding: 0 8px;
-    border-radius: 4px;
-    background: rgba(255, 255, 255, 0.03);
+    border-radius: 5px;
+    background: var(--omni-bg-input, rgba(255, 255, 255, 0.03));
     border: 1px solid var(--vela-border, #2a2b30);
     font-size: 11px;
     color: var(--vela-fg, #d1d4dc);
     margin-right: 4px;
     white-space: nowrap;
-    transition: all 0.15s ease;
+    transition: background 100ms ease, border-color 100ms ease;
     user-select: none;
     flex: none;
   `;
   brokerChip.onmouseenter = () => {
-    brokerChip!.style.background = 'var(--vela-hover, rgba(255, 255, 255, 0.06))';
-    brokerChip!.style.borderColor = 'rgba(255, 255, 255, 0.16)';
+    brokerChip!.style.background = 'var(--omni-bg-hover, rgba(255, 255, 255, 0.06))';
+    brokerChip!.style.borderColor = 'var(--omni-border-strong, rgba(255, 255, 255, 0.16))';
   };
   brokerChip.onmouseleave = () => {
-    brokerChip!.style.background = 'rgba(255, 255, 255, 0.03)';
+    brokerChip!.style.background = 'var(--omni-bg-input, rgba(255, 255, 255, 0.03))';
     brokerChip!.style.borderColor = 'var(--vela-border, #2a2b30)';
   };
 
   brokerChip.innerHTML = `
-    <span class="ct-chip-dot" style="background:${envColor}; width:6px; height:6px; border-radius:50%; display:inline-block; flex:none;"></span>
-    <span style="color:var(--vela-fg, #d1d4dc); font-weight:550;">${escapeHtml(brokerName)}</span>
-    <span style="color:var(--vela-fg-muted, #868a96); font-weight:400;">${escapeHtml(accNum)}</span>
-    <span class="ct-chip-env" style="background:rgba(255,255,255,0.06); color:var(--vela-fg-muted, #868a96); font-size:9.5px; font-weight:600; padding:1px 4px; border-radius:3px; letter-spacing:0.03em;">${escapeHtml(env.toUpperCase())}</span>
+    <span class="ct-chip-dot omni-dot ${dotClass}"></span>
+    <span style="color:var(--omni-fg-bright,#f4f5f7);font-weight:500;">${escapeHtml(brokerName)}</span>
+    <span style="color:var(--omni-fg-muted,#868a96);font-family:var(--omni-mono,ui-monospace,monospace);font-size:10.5px;">${escapeHtml(accNum)}</span>
+    <span class="ct-chip-env" style="background:var(--omni-bg-hover,rgba(255,255,255,0.06));color:var(--omni-fg-muted,#868a96);font-family:var(--omni-mono,ui-monospace,monospace);font-size:9.5px;font-weight:500;padding:1px 4px;border-radius:3px;letter-spacing:0.03em;line-height:1.3;">${escapeHtml(env.toUpperCase())}</span>
   `;
 }
 
@@ -1593,7 +1605,7 @@ document.addEventListener('keydown', (event) => {
         const drawing = createOmniAlertDrawing(activeChart, symbol, price);
         addAlert(symbol, price, price, drawing?.id, activeCell.id);
         playOmniAlertSound();
-        showToast(`⏰ Alert set on ${symbol} at ${price.toFixed(5)} (Alt+A)`);
+        showToast(`Alert set on ${symbol} at ${price.toFixed(5)} (Alt+A)`);
       }
     }
     return;
@@ -1614,7 +1626,7 @@ document.addEventListener('keydown', (event) => {
           anchors: [{ time: Date.now(), price }],
           style: { lineColor: '#ffffff', lineWidth: 1, lineStyle: 'solid' },
         });
-        showToast(`― Horizontal line at ${price.toFixed(5)} (Alt+H)`);
+        showToast(`Horizontal line at ${price.toFixed(5)} (Alt+H)`);
       }
     }
     return;

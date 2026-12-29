@@ -1,8 +1,8 @@
 /**
  * OmniTrading - Universal Broker & Account Management UI
  *
- * Renders broker picker (Universal Paper Trading default, followed by top global brokers),
- * dynamically generates credential forms from adapter schemas, and provides multi-account switching.
+ * Precision monochrome-first two-pane broker picker and account switcher
+ * anchored to Vela's native design tokens. Credentials stay strictly local.
  *
  * Copyright (c) 2026 Vassity
  * Licensed under the MIT License.
@@ -13,37 +13,74 @@ import type { BrokerAdapter, BrokerAccount } from '../brokers/types';
 import * as api from '../api';
 import { escapeHtml, isSafeHttpUrl } from '../utils/html';
 import { attachModalLifecycle } from './modal';
+import { omniIcon } from './icons';
+
+function getShortBrokerName(adapter: BrokerAdapter): string {
+  switch (adapter.id) {
+    case 'paper': return 'Paper Trading';
+    case 'ctrader': return 'cTrader';
+    case 'alpaca': return 'Alpaca';
+    case 'binance': return 'Binance';
+    case 'ibkr': return 'Interactive Brokers';
+    case 'metatrader5': return 'MetaTrader 5';
+    case 'oanda': return 'OANDA';
+    default: return adapter.name.split('(')[0].trim();
+  }
+}
+
+function getShortDescription(adapter: BrokerAdapter): string {
+  switch (adapter.id) {
+    case 'paper': return 'Simulated accounts across Forex, metals, crypto, and equities. No keys needed.';
+    case 'ctrader': return 'Spotware Open API for cTrader brokers.';
+    case 'alpaca': return 'US equities, ETFs, and crypto.';
+    case 'binance': return 'Spot and USDT-M futures.';
+    case 'ibkr': return 'Global multi-asset via Client Portal or TWS.';
+    case 'metatrader5': return 'MT5 terminals and prop firms via local bridge.';
+    case 'oanda': return 'Forex and CFDs via v20 REST API.';
+    default: return adapter.description;
+  }
+}
 
 function getBrokerCategory(id: string): string {
   switch (id) {
     case 'paper': return 'Multi-Asset';
     case 'ibkr': return 'Multi-Asset';
-    case 'ctrader': return 'Forex / CFDs';
-    case 'oanda': return 'Forex / CFDs';
-    case 'metatrader5': return 'Forex / CFDs';
+    case 'ctrader': return 'Forex · CFDs';
+    case 'oanda': return 'Forex · CFDs';
+    case 'metatrader5': return 'Forex · CFDs';
     case 'binance': return 'Crypto';
-    case 'alpaca': return 'US Stocks / Crypto';
+    case 'alpaca': return 'Equities · Crypto';
     default: return 'Broker';
   }
 }
 
-function getStatusBadge(adapter: BrokerAdapter, isConnected: boolean): string {
+function getDetailStatusBadge(adapter: BrokerAdapter, isConnected: boolean): string {
   if (adapter.id === 'paper') {
-    return '<span style="font-size: 10px; background: rgba(34, 211, 165, 0.15); color: var(--vela-accent, #22d3a5); padding: 2px 6px; border-radius: 4px; font-weight: 700; letter-spacing: 0.3px;">BUILT-IN</span>';
+    return '<span class="omni-tag"><span class="omni-dot omni-dot-pos"></span>Built-in</span>';
   }
   if (isConnected) {
-    if (adapter.status === 'in-development') {
-      return '<span style="font-size: 10px; background: rgba(234, 179, 8, 0.18); color: #d97706; padding: 2px 6px; border-radius: 4px; font-weight: 700; letter-spacing: 0.3px;">SIMULATED</span>';
-    }
-    return '<span style="font-size: 10px; background: rgba(34, 197, 94, 0.2); color: #16a34a; padding: 2px 6px; border-radius: 4px; font-weight: 700; letter-spacing: 0.3px;">CONNECTED</span>';
+    return adapter.status === 'in-development'
+      ? '<span class="omni-tag"><span class="omni-dot omni-dot-warn"></span>Preview</span>'
+      : '<span class="omni-tag"><span class="omni-dot omni-dot-pos"></span>Connected</span>';
   }
   if (adapter.id === 'ctrader') {
-    return '<span style="font-size: 10px; background: rgba(79, 139, 255, 0.16); color: #4f8bff; padding: 2px 6px; border-radius: 4px; font-weight: 600;">BETA</span>';
+    return '<span class="omni-tag"><span class="omni-dot omni-dot-info"></span>Beta</span>';
   }
   if (adapter.status === 'in-development') {
-    return '<span style="font-size: 10px; background: rgba(234, 179, 8, 0.15); color: #d97706; padding: 2px 6px; border-radius: 4px; font-weight: 600;">IN DEV</span>';
+    return '<span class="omni-tag">Coming soon</span>';
   }
-  return '<span style="font-size: 10px; background: rgba(148, 163, 184, 0.15); color: var(--vela-fg-muted, #8b98a5); padding: 2px 6px; border-radius: 4px; font-weight: 600;">EXPERIMENTAL</span>';
+  return '<span class="omni-tag">Experimental</span>';
+}
+
+function formatAccountBalance(amount: number, currency: string): string {
+  const abs = Math.abs(amount).toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  const sign = amount < 0 ? '-' : '';
+  if (currency === 'USDT') return `${sign}${abs} USDT`;
+  const sym = currency === 'EUR' ? '€' : currency === 'GBP' ? '£' : '$';
+  return `${sign}${sym}${abs}`;
 }
 
 export function openBrokerModal(onAccountSelected?: (account: BrokerAccount) => void): void {
@@ -65,81 +102,85 @@ export function openBrokerModal(onAccountSelected?: (account: BrokerAccount) => 
   };
 
   const backdrop = document.createElement('div');
-  backdrop.className = 'ct-overlay omni-modal';
+  backdrop.className = 'omni-overlay omni-modal';
 
   const card = document.createElement('div');
-  card.className = 'ct-card omni-broker-card';
-  card.style.cssText =
-    "max-width: 780px; width: 94vw; max-height: 88vh; display: flex; flex-direction: column; padding: 0; overflow: hidden; border-radius: 14px; background: var(--vela-surface-elev, var(--ct-panel)); border: 1px solid var(--vela-border, var(--ct-border)); box-shadow: 0 30px 80px rgba(0,0,0,0.45); font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: var(--vela-fg, var(--ct-text));";
+  card.className = 'omni-dialog omni-broker-card';
+  card.style.cssText = 'background: var(--vela-surface-elev, var(--omni-bg-elev));';
+
+  const availableAdapters = adapters.filter((a) => a.status !== 'in-development');
+  const upcomingAdapters = adapters.filter((a) => a.status === 'in-development');
+
+  const renderSidebarItem = (adapter: BrokerAdapter) => {
+    const isActive = adapter.id === currentAdapter.id;
+    const isConn = adapter.isConnected();
+    const category = getBrokerCategory(adapter.id);
+    const shortName = getShortBrokerName(adapter);
+    const rightMeta = isActive
+      ? '<span class="omni-dot omni-dot-pos" title="Active"></span>'
+      : adapter.id === 'ctrader'
+      ? isConn
+        ? '<span class="omni-dot omni-dot-pos" title="Connected"></span>'
+        : '<span style="font-size: 10px; color: var(--omni-info); font-weight: 500;">Beta</span>'
+      : '';
+
+    return `
+      <button type="button" class="omni-broker-item btn-broker-item" data-id="${escapeHtml(adapter.id)}" aria-pressed="${isActive ? 'true' : 'false'}">
+        <div style="display: flex; justify-content: space-between; align-items: center; width: 100%; gap: 6px;">
+          <span style="font-size: 12.5px; font-weight: ${isActive ? '600' : '500'}; color: ${adapter.status === 'in-development' && !isActive ? 'var(--omni-fg-muted)' : 'var(--omni-fg-bright)'}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(shortName)}</span>
+          ${rightMeta}
+        </div>
+        <div style="font-size: 11px; color: var(--omni-fg-muted); opacity: ${adapter.status === 'in-development' ? '0.7' : '1'};">${escapeHtml(category)}</div>
+      </button>
+    `;
+  };
 
   card.innerHTML = `
-      <!-- Modal Header -->
-      <div style="padding: 18px 24px; border-bottom: 1px solid var(--vela-border, var(--ct-border)); display: flex; justify-content: space-between; align-items: center; background: var(--vela-surface, var(--ct-panel));">
-        <div style="display: flex; align-items: center; gap: 12px;">
-          <div style="width: 36px; height: 36px; border-radius: 8px; background: linear-gradient(135deg, #22d3a5, #089981); color: #0b0e11; display: flex; align-items: center; justify-content: center; font-size: 18px; font-weight: 800;">
-            ⚡
-          </div>
-          <div>
-            <h2 id="omni-broker-title" style="margin: 0; font-size: 17px; font-weight: 700; color: var(--vela-fg-bright, var(--ct-text)); letter-spacing: -0.2px;">Connect Broker or Platform</h2>
-            <p style="margin: 2px 0 0 0; font-size: 12px; color: var(--vela-fg-muted, var(--ct-muted));">Credentials stay strictly on your local computer. Never uploaded or stored in browser storage.</p>
-          </div>
-        </div>
-        <button type="button" class="btn-close" aria-label="Close broker modal" style="background: none; border: none; color: var(--vela-fg-muted, var(--ct-muted)); font-size: 20px; cursor: pointer; padding: 6px; line-height: 1; border-radius: 6px;">✕</button>
+    <div class="omni-dialog-head">
+      <div>
+        <h2 id="omni-broker-title" class="omni-dialog-title">Connections</h2>
+        <p class="omni-dialog-sub">Accounts &amp; local brokers. Keys stay on this device.</p>
       </div>
+      <button type="button" class="omni-dialog-close btn-close" aria-label="Close connections dialog">${omniIcon('close', 14)}</button>
+    </div>
 
-      <!-- Main Body Container -->
-      <div class="omni-broker-body" style="display: flex; flex: 1; min-height: 360px; overflow: hidden;">
-
-        <!-- Left Sidebar: Broker Picker -->
-        <div class="omni-broker-sidebar" style="width: 240px; flex-shrink: 0; border-right: 1px solid var(--vela-border, var(--ct-border)); background: var(--vela-surface-sunken, var(--ct-bg)); padding: 12px 10px; display: flex; flex-direction: column; gap: 6px; overflow-y: auto;">
-          <div style="font-size: 10px; font-weight: 700; color: var(--vela-fg-muted, var(--ct-muted)); text-transform: uppercase; padding: 4px 10px; letter-spacing: 0.6px;">Supported Brokers &amp; Feeds</div>
-
-          <div class="broker-list-items" style="display: flex; flex-direction: column; gap: 4px;">
-            ${adapters
-              .map((adapter) => {
-                const isActive = adapter.id === currentAdapter.id;
-                const isConn = adapter.isConnected();
-                const badge = getStatusBadge(adapter, isConn);
-                const category = getBrokerCategory(adapter.id);
-
-                return `
-                  <button type="button" class="btn-broker-item" data-id="${escapeHtml(adapter.id)}" aria-pressed="${isActive ? 'true' : 'false'}" style="width: 100%; text-align: left; padding: 10px 12px; border-radius: 8px; border: 1px solid ${isActive ? 'var(--vela-accent, #22d3a5)' : 'transparent'}; background: ${isActive ? 'rgba(34, 211, 165, 0.12)' : 'transparent'}; color: var(--vela-fg, var(--ct-text)); cursor: pointer; display: flex; flex-direction: column; gap: 4px; transition: all 0.15s ease;">
-                    <div style="display: flex; justify-content: space-between; align-items: center; width: 100%; gap: 6px;">
-                      <strong style="font-size: 13px; font-weight: 600;">${escapeHtml(adapter.name.split('(')[0].trim())}</strong>
-                      ${badge}
-                    </div>
-                    <div style="display: flex; justify-content: space-between; align-items: center; width: 100%;">
-                      <span style="font-size: 11px; color: var(--vela-fg-muted, var(--ct-muted));">${escapeHtml(category)}</span>
-                      ${isActive ? '<span class="broker-active-dot" style="font-size: 11px; color: var(--vela-accent, #22d3a5); font-weight: 700;">● Active</span>' : ''}
-                    </div>
-                  </button>
-                `;
-              })
-              .join('')}
+    <div class="omni-broker-body">
+      <div class="omni-broker-sidebar" style="background: var(--vela-surface, var(--omni-bg-surface));">
+        <div class="omni-broker-list-scroll">
+          <div class="omni-section-label" style="padding: 2px 10px 5px;">Available</div>
+          <div style="display: flex; flex-direction: column; gap: 2px;">
+            ${availableAdapters.map(renderSidebarItem).join('')}
           </div>
-
-          <div style="margin-top: auto; padding: 10px; border-top: 1px solid var(--vela-border, var(--ct-border)); font-size: 11px; color: var(--vela-fg-muted, var(--ct-muted)); line-height: 1.45;">
-            <div style="display: flex; align-items: center; gap: 6px; color: var(--vela-accent, #22d3a5); font-weight: 600; margin-bottom: 4px;">
-              <span>🛡️ Safety Guardrails</span>
-            </div>
-            <div class="omni-guardrail-summary">Loading server limits…</div>
-          </div>
+          ${
+            upcomingAdapters.length > 0
+              ? `
+            <div class="omni-section-label" style="padding: 14px 10px 5px;">Coming soon</div>
+            <div style="display: flex; flex-direction: column; gap: 2px;">
+              ${upcomingAdapters.map(renderSidebarItem).join('')}
+            </div>`
+              : ''
+          }
         </div>
 
-        <!-- Right Content Pane: Details & Form -->
-        <div class="omni-adapter-detail" style="flex: 1; padding: 22px 28px; overflow-y: auto; display: flex; flex-direction: column; gap: 18px; background: var(--vela-surface-elev, var(--ct-panel));"></div>
+        <div class="omni-broker-guardrails">
+          <div style="display: flex; align-items: center; gap: 6px; color: var(--omni-fg); font-weight: 500; margin-bottom: 2px;">
+            ${omniIcon('shield', 12)}
+            <span>Guardrails</span>
+          </div>
+          <div class="omni-guardrail-summary omni-num" style="font-size: 10.5px;">Checking limits…</div>
+        </div>
       </div>
 
-      <!-- Modal Footer -->
-      <div class="omni-broker-footer" style="padding: 12px 24px; border-top: 1px solid var(--vela-border, var(--ct-border)); background: var(--vela-surface, var(--ct-panel)); display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
-        <div style="display: flex; flex-direction: column; gap: 4px;">
-          <div class="omni-clear-wrap" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;"></div>
-          <div class="omni-clear-status" role="status" style="font-size: 11px; min-height: 0;"></div>
-        </div>
-        <button type="button" class="btn-cancel" style="background: var(--vela-surface-sunken, var(--ct-bg)); border: 1px solid var(--vela-border, var(--ct-border)); color: var(--vela-fg, var(--ct-text)); padding: 8px 18px; border-radius: 6px; font-size: 13px; font-weight: 600; cursor: pointer;">
-          Close
-        </button>
+      <div class="omni-adapter-detail"></div>
+    </div>
+
+    <div class="omni-dialog-foot omni-broker-footer">
+      <div style="display: flex; flex-direction: column; gap: 4px; min-width: 0;">
+        <div class="omni-clear-wrap" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;"></div>
+        <div class="omni-clear-status" role="status" style="font-size: 11px;"></div>
       </div>
+      <button type="button" class="omni-btn omni-btn-secondary btn-cancel">Close</button>
+    </div>
   `;
 
   backdrop.appendChild(card);
@@ -165,8 +206,6 @@ export function openBrokerModal(onAccountSelected?: (account: BrokerAccount) => 
     card.querySelectorAll<HTMLButtonElement>('.btn-broker-item').forEach((btn) => {
       const isSelected = btn.getAttribute('data-id') === id;
       btn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
-      btn.style.borderColor = isSelected ? 'var(--vela-accent, #22d3a5)' : 'transparent';
-      btn.style.backgroundColor = isSelected ? 'rgba(34, 211, 165, 0.12)' : 'transparent';
     });
   };
 
@@ -174,9 +213,9 @@ export function openBrokerModal(onAccountSelected?: (account: BrokerAccount) => 
     ([sess, status]) => {
       if (disposed) return;
       if (sess) {
-        guardrailEl.textContent = `Kill Switch: ${sess.killSwitchActive ? 'ON (Blocked)' : 'Ready'} • Max order: ${Number(sess.maxOrderVolume || 20)} lots`;
+        guardrailEl.textContent = `Kill switch ${sess.killSwitchActive ? 'ON' : 'ready'} · Max ${Number(sess.maxOrderVolume || 20)} lots`;
       } else {
-        guardrailEl.textContent = 'Local server status unavailable.';
+        guardrailEl.textContent = 'Local server status unavailable';
       }
       if (status?.redirectUri) {
         serverRedirectUri = status.redirectUri;
@@ -196,71 +235,61 @@ export function openBrokerModal(onAccountSelected?: (account: BrokerAccount) => 
     const docsHref = isSafeHttpUrl(adapter.credentialSchema.docsUrl) ? adapter.credentialSchema.docsUrl! : null;
 
     detailContainer.innerHTML = `
-      <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 12px;">
-        <div>
-          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-            <h3 style="margin: 0; font-size: 18px; font-weight: 700; color: var(--vela-fg-bright, var(--ct-text));">${escapeHtml(adapter.name)}</h3>
-            ${getStatusBadge(adapter, isConnected)}
+      <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 14px;">
+        <div style="min-width: 0;">
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <h3 style="margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.015em; color: var(--omni-fg-bright);">${escapeHtml(getShortBrokerName(adapter))}</h3>
+            ${getDetailStatusBadge(adapter, isConnected)}
           </div>
-          <p style="margin: 4px 0 0 0; font-size: 13px; color: var(--vela-fg-muted, var(--ct-muted)); line-height: 1.4;">${escapeHtml(adapter.description)}</p>
+          <p style="margin: 4px 0 0; font-size: 12px; color: var(--omni-fg-muted); line-height: 1.45;">${escapeHtml(getShortDescription(adapter))}</p>
         </div>
         ${
           docsHref
-            ? `<a href="${escapeHtml(docsHref)}" target="_blank" rel="noopener noreferrer" style="font-size: 12px; color: var(--vela-accent, #22d3a5); text-decoration: none; border: 1px solid var(--vela-border, var(--ct-border)); background: var(--vela-surface-sunken, var(--ct-bg)); padding: 5px 10px; border-radius: 6px; font-weight: 600; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px;">Docs ↗</a>`
+            ? `<a href="${escapeHtml(docsHref)}" target="_blank" rel="noopener noreferrer" class="omni-btn omni-btn-secondary omni-btn-sm" style="text-decoration: none;">Docs ${omniIcon('externalLink', 12)}</a>`
             : ''
         }
       </div>
 
       ${
         adapter.status === 'in-development'
-          ? `<div style="padding: 12px 14px; background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 8px; font-size: 12px; color: var(--vela-fg, var(--ct-text)); line-height: 1.5;">
-              <strong style="color: #d97706;">In Development (Preview Only):</strong> Live order routing for this broker is not finished yet. Real API keys and passwords are <strong>refused and never stored</strong>. Use built-in Paper Trading for instant multi-asset simulation.
+          ? `<div class="omni-callout omni-callout-warn">
+              <strong>Preview only.</strong> Live routing isn't wired yet — real API keys are refused.${adapter.id === 'metatrader5' ? ' See <code class="omni-num">docs/MT5_GATEWAY.md</code> for the local bridge.' : ''}
             </div>`
-          : ''
-      }
-
-      ${
-        adapter.credentialSchema.instructions
-          ? `<div style="padding: 12px 14px; background: rgba(34, 211, 165, 0.08); border: 1px solid rgba(34, 211, 165, 0.25); border-radius: 8px; font-size: 12px; color: var(--vela-fg-muted, var(--ct-muted)); line-height: 1.5;">
-              <strong style="color: var(--vela-accent, #22d3a5);">Setup Guide:</strong> ${escapeHtml(adapter.credentialSchema.instructions)}
+          : adapter.id !== 'paper' && adapter.credentialSchema.instructions
+          ? `<div class="omni-callout">
+              ${escapeHtml(adapter.credentialSchema.instructions)}
               ${
                 adapter.credentialSchema.authType === 'oauth'
-                  ? `<div style="margin-top:6px;">Redirect URI: <code class="omni-redirect-uri" style="user-select:all; color: var(--vela-fg-bright, var(--ct-text)); font-family: monospace;">${escapeHtml(serverRedirectUri)}</code></div>`
+                  ? `<div style="margin-top: 6px;">Redirect URI: <code class="omni-redirect-uri omni-num" style="user-select: all; color: var(--omni-fg-bright);">${escapeHtml(serverRedirectUri)}</code></div>`
                   : ''
               }
             </div>`
           : ''
       }
 
-      <div class="omni-accounts-section" style="display: flex; flex-direction: column; gap: 10px;">
-        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;">
-          <span style="font-size: 11px; font-weight: 700; color: var(--vela-fg, var(--ct-text)); text-transform: uppercase; letter-spacing: 0.5px;">
-            ${adapter.id === 'paper' ? 'Available Paper Trading Platforms' : 'Configured Accounts'}
-          </span>
-          ${
-            isConnected && adapter.id !== 'paper'
-              ? `<span class="omni-disconnect-wrap"></span>`
-              : ''
-          }
+      <div style="display: flex; flex-direction: column; gap: 2px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--omni-border-subtle);">
+          <span class="omni-section-label" style="margin: 0;">Accounts</span>
+          ${isConnected && adapter.id !== 'paper' ? `<span class="omni-disconnect-wrap"></span>` : ''}
         </div>
-        <div class="omni-disconnect-error" role="status" style="color: #ef4444; font-size: 12px; min-height: 0;"></div>
-        <div class="omni-accounts-list" style="display: flex; flex-direction: column; gap: 8px;">
-          <div style="color: var(--vela-fg-muted, var(--ct-muted)); font-size: 12px;">Loading accounts…</div>
+        <div class="omni-disconnect-error" role="status" style="color: var(--omni-neg); font-size: 11.5px;"></div>
+        <div class="omni-accounts-list">
+          <div style="color: var(--omni-fg-muted); font-size: 12px; padding: 12px 0;">Loading…</div>
         </div>
       </div>
 
       ${
         adapter.credentialSchema.fields.length > 0 && adapter.credentialSchema.authType !== 'none'
           ? `
-        <form class="omni-cred-form" autocomplete="off" style="display: flex; flex-direction: column; gap: 14px; border-top: 1px solid var(--vela-border, var(--ct-border)); padding-top: 16px;">
-          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
-            <span style="font-size: 11px; font-weight: 700; color: var(--vela-fg, var(--ct-text)); text-transform: uppercase; letter-spacing: 0.5px;">
-              ${adapter.status === 'in-development' ? 'Preview Settings' : isConnected ? 'Update Credentials' : 'Connect Account'}
+        <form class="omni-cred-form" autocomplete="off" style="display: flex; flex-direction: column; gap: 12px; border-top: 1px solid var(--omni-border-subtle); padding-top: 16px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+            <span class="omni-section-label" style="margin: 0;">
+              ${adapter.status === 'in-development' ? 'Preview Settings' : isConnected ? 'Update Credentials' : 'Credentials'}
             </span>
-            <span style="font-size: 11px; color: var(--vela-fg-muted, var(--ct-muted));">Never stored in browser localStorage</span>
+            <span style="font-size: 11px; color: var(--omni-fg-muted);">Local file storage only</span>
           </div>
 
-          <div style="display: grid; grid-template-columns: 1fr; gap: 12px;">
+          <div style="display: grid; grid-template-columns: 1fr; gap: 10px;">
             ${adapter.credentialSchema.fields
               .map((f, idx) => {
                 const safeName = escapeHtml(f.name);
@@ -269,9 +298,9 @@ export function openBrokerModal(onAccountSelected?: (account: BrokerAccount) => 
                 const safeHelp = f.helpText ? escapeHtml(f.helpText) : '';
                 if (f.type === 'select' && f.options) {
                   return `
-                    <div style="display: flex; flex-direction: column; gap: 4px;">
-                      <label for="${fieldId}" style="font-size: 12px; font-weight: 600; color: var(--vela-fg-muted, var(--ct-muted));">${safeLabel}${f.required ? ' <span style="color:#ef4444;">*</span>' : ''}</label>
-                      <select id="${fieldId}" name="${safeName}" style="padding: 9px 12px; background: var(--vela-surface-sunken, var(--ct-bg)); border: 1px solid var(--vela-border, var(--ct-border)); border-radius: 6px; color: var(--vela-fg-bright, var(--ct-text)); font-size: 13px; outline: none;">
+                    <div class="omni-field">
+                      <label for="${fieldId}" class="omni-field-label">${safeLabel}${f.required ? ' *' : ''}</label>
+                      <select id="${fieldId}" name="${safeName}" class="omni-select" style="width: 100%;">
                         ${f.options
                           .map(
                             (opt) =>
@@ -279,7 +308,7 @@ export function openBrokerModal(onAccountSelected?: (account: BrokerAccount) => 
                           )
                           .join('')}
                       </select>
-                      ${safeHelp ? `<span style="font-size: 11px; color: var(--vela-fg-muted, var(--ct-muted));">${safeHelp}</span>` : ''}
+                      ${safeHelp ? `<span class="omni-field-help">${safeHelp}</span>` : ''}
                     </div>
                   `;
                 }
@@ -287,20 +316,20 @@ export function openBrokerModal(onAccountSelected?: (account: BrokerAccount) => 
                 const inputType = f.type === 'password' ? 'password' : 'text';
                 const safeDefault = inputType === 'password' ? '' : escapeHtml(String(f.defaultValue ?? ''));
                 return `
-                  <div style="display: flex; flex-direction: column; gap: 4px;">
-                    <label for="${fieldId}" style="font-size: 12px; font-weight: 600; color: var(--vela-fg-muted, var(--ct-muted));">${safeLabel}${f.required ? ' <span style="color:#ef4444;">*</span>' : ''}</label>
-                    <input id="${fieldId}" type="${inputType}" name="${safeName}" value="${safeDefault}" autocomplete="off" placeholder="${escapeHtml(f.placeholder || '')}" style="padding: 9px 12px; background: var(--vela-surface-sunken, var(--ct-bg)); border: 1px solid var(--vela-border, var(--ct-border)); border-radius: 6px; color: var(--vela-fg-bright, var(--ct-text)); font-size: 13px; outline: none;" ${f.required ? 'required' : ''} />
-                    ${safeHelp ? `<span style="font-size: 11px; color: var(--vela-fg-muted, var(--ct-muted));">${safeHelp}</span>` : ''}
+                  <div class="omni-field">
+                    <label for="${fieldId}" class="omni-field-label">${safeLabel}${f.required ? ' *' : ''}</label>
+                    <input id="${fieldId}" type="${inputType}" name="${safeName}" value="${safeDefault}" autocomplete="off" placeholder="${escapeHtml(f.placeholder || '')}" class="omni-input" style="width: 100%;" ${f.required ? 'required' : ''} />
+                    ${safeHelp ? `<span class="omni-field-help">${safeHelp}</span>` : ''}
                   </div>
                 `;
               })
               .join('')}
           </div>
 
-          <div class="omni-cred-status" role="status" style="font-size: 12px; min-height: 16px;"></div>
+          <div class="omni-cred-status" role="status" style="font-size: 11.5px; min-height: 15px;"></div>
 
-          <div class="omni-cred-actions" style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
-            <button type="submit" style="padding: 9px 20px; background: var(--vela-accent, #22d3a5); color: #0b0e11; border: none; border-radius: 6px; font-weight: 700; font-size: 13px; cursor: pointer;">
+          <div class="omni-cred-actions" style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+            <button type="submit" class="omni-btn omni-btn-primary">
               ${
                 adapter.credentialSchema.authType === 'oauth'
                   ? 'Continue with ' + escapeHtml(adapter.name.split('(')[0].trim())
@@ -326,9 +355,9 @@ export function openBrokerModal(onAccountSelected?: (account: BrokerAccount) => 
 
         if (accounts.length === 0) {
           accListEl.innerHTML = `
-            <div style="padding: 18px; background: var(--vela-surface-sunken, var(--ct-bg)); border: 1px dashed var(--vela-border, var(--ct-border)); border-radius: 8px; font-size: 12px; color: var(--vela-fg-muted, var(--ct-muted)); text-align: center; line-height: 1.5;">
-              No accounts connected for this broker yet.<br />
-              Use the form below to get started.
+            <div class="omni-empty" style="min-height: 92px; padding: 14px 0;">
+              <div class="omni-empty-title">No accounts configured</div>
+              <div class="omni-empty-sub">Complete the credentials form below to connect.</div>
             </div>
           `;
           return;
@@ -337,35 +366,39 @@ export function openBrokerModal(onAccountSelected?: (account: BrokerAccount) => 
         accListEl.innerHTML = accounts
           .map((acc) => {
             const isAccActive = currentAccount?.id === acc.id && currentAdapter.id === adapter.id;
-            const envTag =
+            const dotCls =
               acc.environment === 'live'
-                ? '<span style="background: rgba(239, 68, 68, 0.2); color: #dc2626; font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 4px;">LIVE</span>'
+                ? 'omni-dot-neg'
                 : acc.environment === 'demo'
-                ? '<span style="background: rgba(245, 158, 11, 0.2); color: #d97706; font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 4px;">DEMO</span>'
-                : '<span style="background: rgba(34, 211, 165, 0.15); color: var(--vela-accent, #22d3a5); font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 4px;">PAPER</span>';
+                ? 'omni-dot-warn'
+                : 'omni-dot-pos';
+            const balText = acc.balanceFormatted
+              ? acc.balanceFormatted.replace(/^(\$|€|£)-/, '-$1')
+              : formatAccountBalance(acc.balance, acc.currency);
+            const balColor = acc.balance < 0 ? 'var(--omni-neg)' : 'var(--omni-fg-bright)';
+            const showEnvTag = adapter.id !== 'paper';
 
             return `
-              <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 16px; background: ${isAccActive ? 'rgba(34, 211, 165, 0.08)' : 'var(--vela-surface-sunken, var(--ct-bg))'}; border: 1px solid ${isAccActive ? 'var(--vela-accent, #22d3a5)' : 'var(--vela-border, var(--ct-border))'}; border-radius: 8px;">
-                <div style="display: flex; flex-direction: column; gap: 3px;">
-                  <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                    <strong style="font-size: 13px; color: var(--vela-fg-bright, var(--ct-text));">${escapeHtml(acc.name)}</strong>
-                    ${envTag}
+              <div class="omni-acc-row">
+                <div style="display: flex; flex-direction: column; gap: 2px; min-width: 0;">
+                  <div style="display: flex; align-items: center; gap: 7px; min-width: 0;">
+                    <span style="font-size: 12.5px; font-weight: 550; color: var(--omni-fg-bright); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(acc.name)}</span>
+                    ${showEnvTag ? `<span class="omni-tag"><span class="omni-dot ${dotCls}"></span>${escapeHtml(acc.environment.toUpperCase())}</span>` : ''}
                   </div>
-                  <div style="display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--vela-fg-muted, var(--ct-muted)); flex-wrap: wrap;">
-                    <span>Account: <code style="color: var(--vela-fg, var(--ct-text)); font-family: monospace;">${escapeHtml(String(acc.accountNumber))}</code></span>
-                    <span>•</span>
-                    <span>Balance: <strong style="color: var(--vela-accent, #22d3a5);">${escapeHtml(acc.balanceFormatted || `${acc.currency} ${acc.balance.toFixed(2)}`)}</strong></span>
-                  </div>
+                  <span class="omni-num" style="font-size: 11px; color: var(--omni-fg-muted);">${escapeHtml(String(acc.accountNumber))}</span>
                 </div>
-                <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;" class="omni-acc-actions" data-handle="${escapeHtml(acc.handle)}">
+                <span class="omni-num" style="font-size: 12px; font-weight: 500; color: ${balColor}; text-align: right; white-space: nowrap;">${escapeHtml(balText)}</span>
+                <div style="display: flex; gap: 6px; align-items: center; justify-content: flex-end;" class="omni-acc-actions" data-handle="${escapeHtml(acc.handle)}">
                   ${
                     acc.environment === 'live' && !acc.tradingEnabled
-                      ? `<button type="button" class="btn-enable-live" data-handle="${escapeHtml(acc.handle)}" style="padding: 6px 10px; background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.45); color: #dc2626; border-radius: 6px; font-size: 11px; font-weight: 700; cursor: pointer;">Enable Live</button>`
+                      ? `<button type="button" class="omni-btn omni-btn-danger omni-btn-xs btn-enable-live" data-handle="${escapeHtml(acc.handle)}">Enable</button>`
                       : ''
                   }
-                  <button type="button" class="btn-select-acc" data-acc-id="${escapeHtml(acc.id)}" style="padding: 7px 16px; background: ${isAccActive ? '#089981' : 'var(--vela-accent, #22d3a5)'}; color: ${isAccActive ? '#fff' : '#0b0e11'}; border: none; border-radius: 6px; font-size: 12px; font-weight: 600; cursor: pointer;">
-                    ${isAccActive ? '✓ Active' : 'Switch to Account'}
-                  </button>
+                  ${
+                    isAccActive
+                      ? `<span style="display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; font-weight: 500; color: var(--vela-accent, var(--omni-pos)); white-space: nowrap;">${omniIcon('check', 13)} Active</span>`
+                      : `<button type="button" class="omni-btn omni-btn-secondary omni-btn-sm btn-select-acc" data-acc-id="${escapeHtml(acc.id)}">Switch</button>`
+                  }
                 </div>
               </div>
             `;
@@ -386,14 +419,13 @@ export function openBrokerModal(onAccountSelected?: (account: BrokerAccount) => 
             } catch (err: any) {
               btn.disabled = false;
               const errDiv = document.createElement('div');
-              errDiv.style.cssText = 'color:#ef4444;font-size:12px;padding:6px 0;';
+              errDiv.style.cssText = 'color: var(--omni-neg); font-size: 11.5px; padding: 6px 0;';
               errDiv.textContent = `Failed to switch account: ${err?.message || String(err)}`;
               accListEl.prepend(errDiv);
             }
           });
         });
 
-        // Explicit inline confirmation before enabling REAL LIVE TRADING
         accListEl.querySelectorAll<HTMLButtonElement>('.btn-enable-live').forEach((btn) => {
           btn.addEventListener('click', () => {
             const handle = btn.getAttribute('data-handle');
@@ -406,9 +438,9 @@ export function openBrokerModal(onAccountSelected?: (account: BrokerAccount) => 
             confirmBar.className = 'live-confirm-bar';
             confirmBar.style.cssText = 'display:inline-flex;align-items:center;gap:6px;';
             confirmBar.innerHTML = `
-              <span style="font-size:11px;color:#dc2626;font-weight:600;">Real funds risk!</span>
-              <button type="button" class="btn-confirm-enable-live" style="padding:5px 8px;background:#dc2626;color:#fff;border:none;border-radius:4px;font-size:11px;font-weight:700;cursor:pointer;">Confirm Live</button>
-              <button type="button" class="btn-abort-enable-live" style="padding:5px 8px;background:none;border:1px solid var(--vela-border, var(--ct-border));color:var(--vela-fg-muted, var(--ct-muted));border-radius:4px;font-size:11px;cursor:pointer;">Cancel</button>
+              <span style="font-size:11px;color:var(--omni-neg);font-weight:500;">Real funds risk</span>
+              <button type="button" class="omni-btn omni-btn-danger-solid omni-btn-xs btn-confirm-enable-live">Confirm</button>
+              <button type="button" class="omni-btn omni-btn-ghost omni-btn-xs btn-abort-enable-live">Cancel</button>
             `;
             actionsWrap.prepend(confirmBar);
 
@@ -428,7 +460,7 @@ export function openBrokerModal(onAccountSelected?: (account: BrokerAccount) => 
               } catch (err: any) {
                 confirmBtn.disabled = false;
                 const msgEl = document.createElement('span');
-                msgEl.style.cssText = 'color:#ef4444;font-size:11px;';
+                msgEl.style.cssText = 'color: var(--omni-neg); font-size: 11px;';
                 msgEl.textContent = err?.message || 'Failed';
                 confirmBar.appendChild(msgEl);
               }
@@ -437,7 +469,7 @@ export function openBrokerModal(onAccountSelected?: (account: BrokerAccount) => 
         });
       } catch (e: any) {
         if (disposed || detailEpoch !== myEpoch) return;
-        accListEl.innerHTML = `<div style="color: #ef4444; font-size: 12px;">Error loading accounts: ${escapeHtml(e?.message || String(e))}</div>`;
+        accListEl.innerHTML = `<div style="color: var(--omni-neg); font-size: 12px; padding: 8px 0;">Error loading accounts: ${escapeHtml(e?.message || String(e))}</div>`;
       }
     };
 
@@ -448,12 +480,12 @@ export function openBrokerModal(onAccountSelected?: (account: BrokerAccount) => 
     const disconnectErr = detailContainer.querySelector('.omni-disconnect-error') as HTMLElement | null;
     if (disconnectWrap) {
       const renderDisconnectBtn = () => {
-        disconnectWrap.innerHTML = `<button type="button" class="btn-disconnect-adapter" style="background: none; border: none; color: #ef4444; font-size: 12px; cursor: pointer; text-decoration: underline;">Disconnect</button>`;
+        disconnectWrap.innerHTML = `<button type="button" class="omni-btn omni-btn-ghost omni-btn-xs btn-disconnect-adapter" style="color: var(--omni-neg);">Disconnect</button>`;
         disconnectWrap.querySelector('.btn-disconnect-adapter')?.addEventListener('click', () => {
           disconnectWrap.innerHTML = `
-            <span style="font-size:11px;color:#ef4444;margin-right:6px;">Disconnect?</span>
-            <button type="button" class="btn-confirm-disconnect" style="background:#ef4444;color:#fff;border:none;border-radius:4px;padding:2px 8px;font-size:11px;font-weight:600;cursor:pointer;">Yes</button>
-            <button type="button" class="btn-abort-disconnect" style="background:none;border:1px solid var(--vela-border, var(--ct-border));color:var(--vela-fg-muted, var(--ct-muted));border-radius:4px;padding:2px 8px;font-size:11px;cursor:pointer;">No</button>
+            <span style="font-size:11px;color:var(--omni-neg);margin-right:4px;">Disconnect?</span>
+            <button type="button" class="omni-btn omni-btn-danger-solid omni-btn-xs btn-confirm-disconnect">Yes</button>
+            <button type="button" class="omni-btn omni-btn-ghost omni-btn-xs btn-abort-disconnect">No</button>
           `;
           disconnectWrap.querySelector('.btn-abort-disconnect')?.addEventListener('click', renderDisconnectBtn);
           disconnectWrap.querySelector('.btn-confirm-disconnect')?.addEventListener('click', async () => {
@@ -482,7 +514,7 @@ export function openBrokerModal(onAccountSelected?: (account: BrokerAccount) => 
         const submitBtn = form.querySelector('button[type="submit"]') as HTMLButtonElement | null;
         if (submitBtn) submitBtn.disabled = true;
         statusEl.textContent = 'Saving and verifying locally…';
-        statusEl.style.color = 'var(--vela-accent, #22d3a5)';
+        statusEl.style.color = 'var(--omni-fg-muted)';
 
         const formData = new FormData(form);
         const credentials: Record<string, string> = {};
@@ -504,19 +536,18 @@ export function openBrokerModal(onAccountSelected?: (account: BrokerAccount) => 
             const existingLink = actionsEl.querySelector('.omni-oauth-link');
             existingLink?.remove();
             const link = document.createElement('a');
-            link.className = 'omni-oauth-link';
+            link.className = 'omni-oauth-link omni-btn omni-btn-secondary';
             link.href = urlData.url;
             link.target = '_blank';
             link.rel = 'noopener noreferrer';
-            link.textContent = 'Open Authorization Page ↗';
-            link.style.cssText =
-              'padding: 9px 14px; border-radius: 6px; border: 1px solid var(--vela-accent, #22d3a5); color: var(--vela-accent, #22d3a5); text-decoration: none; font-size: 12px; font-weight: 600;';
+            link.style.textDecoration = 'none';
+            link.innerHTML = `Open Authorization ${omniIcon('externalLink', 12)}`;
             actionsEl.appendChild(link);
 
             const popup = window.open(urlData.url, '_blank', 'noopener,noreferrer');
             statusEl.textContent = popup
               ? 'Waiting for authorization in the opened tab…'
-              : 'Popup blocked — click "Open Authorization Page ↗" to finish connecting.';
+              : 'Popup blocked — click "Open Authorization" to finish connecting.';
 
             clearOAuthTimer();
             let ticks = 0;
@@ -528,20 +559,20 @@ export function openBrokerModal(onAccountSelected?: (account: BrokerAccount) => 
               ticks++;
               if (ticks > 90) {
                 clearOAuthTimer();
-                statusEl.textContent = 'Authorization timed out after 3 minutes. Click Continue to retry.';
-                statusEl.style.color = '#d97706';
+                statusEl.textContent = 'Authorization timed out after 3 minutes. Retry when ready.';
+                statusEl.style.color = 'var(--omni-warn)';
                 return;
               }
               try {
                 const st = await api.getStatus();
                 if (st.authError) {
                   statusEl.textContent = `Authorization error: ${st.authError}`;
-                  statusEl.style.color = '#ef4444';
+                  statusEl.style.color = 'var(--omni-neg)';
                   clearOAuthTimer();
                 } else if (st.loggedIn) {
                   clearOAuthTimer();
-                  statusEl.textContent = 'Authorized! Select an account below.';
-                  statusEl.style.color = '#16a34a';
+                  statusEl.textContent = 'Authorized. Select an account above.';
+                  statusEl.style.color = 'var(--omni-pos)';
                   await renderAccountsList();
                 }
               } catch {
@@ -553,14 +584,14 @@ export function openBrokerModal(onAccountSelected?: (account: BrokerAccount) => 
             await adapter.connect(credentials, env);
             statusEl.textContent =
               adapter.status === 'in-development'
-                ? 'Preview ready. Click "Switch to Account" below to activate.'
-                : 'Connected locally. Select an account below to switch.';
-            statusEl.style.color = '#16a34a';
+                ? 'Preview ready. Click "Switch" above to activate.'
+                : 'Connected locally. Select an account above to switch.';
+            statusEl.style.color = 'var(--omni-pos)';
             await renderAccountsList();
           }
         } catch (err: any) {
           statusEl.textContent = err?.message || String(err);
-          statusEl.style.color = '#ef4444';
+          statusEl.style.color = 'var(--omni-neg)';
         } finally {
           if (submitBtn && !disposed) submitBtn.disabled = false;
         }
@@ -583,12 +614,12 @@ export function openBrokerModal(onAccountSelected?: (account: BrokerAccount) => 
   const clearWrap = card.querySelector('.omni-clear-wrap') as HTMLElement;
   const clearStatus = card.querySelector('.omni-clear-status') as HTMLElement;
   const resetClearButton = () => {
-    clearWrap.innerHTML = `<button type="button" class="btn-delete-all" style="background: none; border: none; color: #ef4444; font-size: 12px; cursor: pointer; text-decoration: underline; padding: 4px;">Clear saved broker credentials</button>`;
+    clearWrap.innerHTML = `<button type="button" class="omni-btn omni-btn-ghost omni-btn-sm btn-delete-all" style="color: var(--omni-fg-muted); padding-left: 4px;">${omniIcon('trash', 12)} Clear credentials…</button>`;
     clearWrap.querySelector('.btn-delete-all')?.addEventListener('click', () => {
       clearWrap.innerHTML = `
-        <span style="font-size:12px;color:#ef4444;">Delete local auth.json credentials?</span>
-        <button type="button" class="btn-confirm-clear" style="background:#ef4444;color:#fff;border:none;border-radius:4px;padding:4px 10px;font-size:12px;font-weight:600;cursor:pointer;">Delete</button>
-        <button type="button" class="btn-abort-clear" style="background:none;border:1px solid var(--vela-border, var(--ct-border));color:var(--vela-fg-muted, var(--ct-muted));border-radius:4px;padding:4px 10px;font-size:12px;cursor:pointer;">Cancel</button>
+        <span style="font-size:11.5px;color:var(--omni-neg);">Delete local auth.json?</span>
+        <button type="button" class="omni-btn omni-btn-danger-solid omni-btn-xs btn-confirm-clear">Delete</button>
+        <button type="button" class="omni-btn omni-btn-ghost omni-btn-xs btn-abort-clear">Cancel</button>
       `;
       clearWrap.querySelector('.btn-abort-clear')?.addEventListener('click', resetClearButton);
       clearWrap.querySelector('.btn-confirm-clear')?.addEventListener('click', async () => {
@@ -603,13 +634,13 @@ export function openBrokerModal(onAccountSelected?: (account: BrokerAccount) => 
             /* ignore storage errors */
           }
           await registry.setActiveAdapter('paper');
-          clearStatus.textContent = 'All saved broker credentials deleted.';
-          clearStatus.style.color = '#16a34a';
+          clearStatus.textContent = 'Saved credentials removed.';
+          clearStatus.style.color = 'var(--omni-pos)';
           resetClearButton();
           void renderDetail(selectedId);
         } catch (err: any) {
           clearStatus.textContent = `Error: ${err?.message || String(err)}`;
-          clearStatus.style.color = '#ef4444';
+          clearStatus.style.color = 'var(--omni-neg)';
           resetClearButton();
         }
       });

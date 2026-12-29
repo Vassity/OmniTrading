@@ -46,7 +46,7 @@ const DEFAULT_ACCOUNTS_DEF = [
     id: 'paper-universal',
     handle: 'paper-universal-multi-asset',
     accountNumber: 'SIM-ALL-01',
-    name: 'Omni Universal Paper (Multi-Asset: Forex, Gold, Crypto, Stocks)',
+    name: 'Universal Multi-Asset',
     currency: 'USD',
     defaultBalance: 50000,
   },
@@ -54,7 +54,7 @@ const DEFAULT_ACCOUNTS_DEF = [
     id: 'paper-forex',
     handle: 'paper-forex-commodities',
     accountNumber: 'SIM-FX-10K',
-    name: 'Forex & Commodities Paper (EURUSD, GBPUSD, XAUUSD, Oil)',
+    name: 'Forex & Metals',
     currency: 'USD',
     defaultBalance: 10000,
   },
@@ -62,7 +62,7 @@ const DEFAULT_ACCOUNTS_DEF = [
     id: 'paper-crypto',
     handle: 'paper-crypto-binance',
     accountNumber: 'SIM-BINANCE-USDT',
-    name: 'Binance Crypto Paper (Spot & Futures Simulation)',
+    name: 'Crypto',
     currency: 'USDT',
     defaultBalance: 100000,
   },
@@ -70,11 +70,20 @@ const DEFAULT_ACCOUNTS_DEF = [
     id: 'paper-equity',
     handle: 'paper-alpaca-equities',
     accountNumber: 'SIM-EQUITY-100K',
-    name: 'Alpaca US Equities Paper (Stocks & ETFs Simulation)',
+    name: 'US Equities',
     currency: 'USD',
     defaultBalance: 100000,
   },
 ];
+
+function formatPaperBalance(amount: number, currency: string): string {
+  const abs = Math.abs(amount).toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  const sign = amount < 0 ? '-' : '';
+  return currency === 'USDT' ? `${sign}${abs} USDT` : `${sign}$${abs}`;
+}
 
 export class PaperTradingAdapter implements BrokerAdapter {
   public readonly id = 'paper';
@@ -312,11 +321,7 @@ export class PaperTradingAdapter implements BrokerAdapter {
       }
       const equity = accState.balance + unPnL;
 
-      const symbol = def.currency === 'USDT' ? 'USDT' : '$';
-      const balanceFormatted = `${symbol}${accState.balance.toLocaleString('en-US', {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      })}`;
+      const balanceFormatted = formatPaperBalance(accState.balance, def.currency);
 
       return {
         id: def.id,
@@ -355,7 +360,7 @@ export class PaperTradingAdapter implements BrokerAdapter {
       unPnL += p.unrealizedPnL || 0;
     }
     const equity = accState.balance + unPnL;
-    const symbol = def.currency === 'USDT' ? 'USDT' : '$';
+    const balanceFormatted = formatPaperBalance(accState.balance, def.currency);
 
     return {
       id: def.id,
@@ -366,10 +371,7 @@ export class PaperTradingAdapter implements BrokerAdapter {
       environment: 'paper',
       currency: def.currency,
       balance: accState.balance,
-      balanceFormatted: `${symbol}${accState.balance.toLocaleString('en-US', {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      })}`,
+      balanceFormatted,
       equity,
       tradingEnabled: true,
     };

@@ -14,14 +14,17 @@ import type { VelaWorkspace } from '@luxalgo/vela/workspace';
 import { escapeHtml } from '../utils/html';
 import { roundVolumeToStep } from '../utils/symbol';
 import { attachModalLifecycle } from './modal';
+import { omniIcon } from './icons';
 
 function formatMoney(amount: number, currency = 'USD'): string {
-  const prefix =
-    currency === 'EUR' ? '€' : currency === 'GBP' ? '£' : currency === 'USDT' ? 'USDT ' : '$';
-  return `${prefix}${amount.toLocaleString('en-US', {
+  const abs = Math.abs(amount).toLocaleString('en-US', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
-  })}`;
+  });
+  const sign = amount < 0 ? '-' : '';
+  if (currency === 'USDT') return `${sign}${abs} USDT`;
+  const prefix = currency === 'EUR' ? '€' : currency === 'GBP' ? '£' : '$';
+  return `${sign}${prefix}${abs}`;
 }
 
 export class TradingPanel {
@@ -90,14 +93,14 @@ export class TradingPanel {
       left: 0;
       right: 0;
       z-index: 900;
-      background: var(--vela-surface, #12161c);
-      border-top: 1px solid var(--vela-border, #263039);
-      box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.5);
+      background: var(--vela-surface, var(--omni-bg-surface));
+      border-top: 1px solid var(--omni-border);
       display: flex;
       flex-direction: column;
-      font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+      font-family: var(--omni-font);
+      color: var(--omni-fg);
       user-select: none;
-      transition: height 0.2s ease;
+      transition: height 0.18s var(--omni-ease);
       overflow: hidden;
     `;
 
@@ -118,23 +121,23 @@ export class TradingPanel {
       align-items: center;
     `;
     resizer.title = 'Drag to resize Trade Manager height';
-    resizer.innerHTML = `<div class="omni-resizer-grip" style="width: 40px; height: 3px; border-radius: 2px; background: var(--vela-border, #334155); opacity: 0.7; pointer-events: none; transition: all 0.15s ease;"></div>`;
+    resizer.innerHTML = `<div class="omni-resizer-grip" style="width: 36px; height: 2px; border-radius: 2px; background: transparent; pointer-events: none; transition: all 0.14s var(--omni-ease);"></div>`;
 
     resizer.addEventListener('mouseenter', () => {
       const grip = resizer.querySelector('.omni-resizer-grip') as HTMLElement;
       if (grip) {
-        grip.style.background = 'var(--vela-accent, #22d3a5)';
-        grip.style.opacity = '1';
-        grip.style.width = '60px';
+        grip.style.background = 'var(--vela-accent, var(--omni-fg-muted))';
+        grip.style.opacity = '0.85';
+        grip.style.width = '56px';
       }
     });
     resizer.addEventListener('mouseleave', () => {
       if (!this.isResizing) {
         const grip = resizer.querySelector('.omni-resizer-grip') as HTMLElement;
         if (grip) {
-          grip.style.background = 'var(--vela-border, #334155)';
-          grip.style.opacity = '0.7';
-          grip.style.width = '40px';
+          grip.style.background = 'transparent';
+          grip.style.opacity = '1';
+          grip.style.width = '36px';
         }
       }
     });
@@ -360,7 +363,7 @@ export class TradingPanel {
       totalUnrealizedPnL += p.unrealizedPnL || 0;
     }
     const pnlFormatted = `${totalUnrealizedPnL >= 0 ? '+' : '-'}${formatMoney(Math.abs(totalUnrealizedPnL), currency)}`;
-    const pnlColor = totalUnrealizedPnL >= 0 ? '#4ade80' : '#f87171';
+    const pnlColor = totalUnrealizedPnL > 0 ? 'var(--omni-pos)' : totalUnrealizedPnL < 0 ? 'var(--omni-neg)' : 'var(--omni-fg)';
 
     // Use nullish coalescing so a real $0.00 balance is never replaced by $50,000
     const balanceVal = account?.balance ?? 0;
@@ -406,7 +409,7 @@ export class TradingPanel {
           if (pEl) {
             const p = pos.unrealizedPnL || 0;
             pEl.textContent = `${p >= 0 ? '+' : '-'}${formatMoney(Math.abs(p), currency)}`;
-            pEl.style.color = p >= 0 ? '#4ade80' : '#f87171';
+            pEl.style.color = p > 0 ? 'var(--omni-pos)' : p < 0 ? 'var(--omni-neg)' : 'var(--omni-fg)';
           }
         }
       }
@@ -420,26 +423,26 @@ export class TradingPanel {
 
     this.contentEl.innerHTML = `
       <!-- Docked Header Bar -->
-      <div class="omni-panel-docked-header" style="height: 38px; min-height: 38px; padding: 0 16px; background: var(--vela-surface, #10151c); border-bottom: ${this.isExpanded ? '1px solid var(--vela-border, #1f2a38)' : 'none'}; display: flex; align-items: center; justify-content: space-between; cursor: ${this.isExpanded ? 'default' : 'pointer'}; gap: 12px; overflow-x: auto;">
+      <div class="omni-panel-docked-header" style="height: 36px; min-height: 36px; padding: 0 14px; background: var(--vela-surface, var(--omni-bg-surface)); border-bottom: ${this.isExpanded ? '1px solid var(--omni-border-subtle)' : 'none'}; display: flex; align-items: center; justify-content: space-between; cursor: ${this.isExpanded ? 'default' : 'pointer'}; gap: 16px; overflow-x: auto;">
 
-        <!-- Left: Title, Tabs -->
-        <div style="display: flex; align-items: center; gap: 12px; min-width: 0; flex-shrink: 0;">
-          <button type="button" class="btn-toggle-expand" aria-expanded="${this.isExpanded ? 'true' : 'false'}" title="${this.isExpanded ? 'Collapse Trade Manager' : 'Expand Trade Manager'}" style="background: none; border: none; color: var(--vela-fg-muted, #8b98a5); cursor: pointer; font-size: 12px; padding: 4px 6px; border-radius: 5px; display: flex; align-items: center; gap: 7px; white-space: nowrap;">
-            <span style="display:inline-flex;width:18px;height:18px;border-radius:4px;background:rgba(34,211,165,0.12);color:var(--vela-accent, #22d3a5);align-items:center;justify-content:center;font-size:10px;">${this.isExpanded ? '▾' : '▸'}</span>
-            <strong style="color: var(--vela-fg-bright, var(--ct-text)); font-size: 11.5px; letter-spacing: 0.06em;">TRADE MANAGER</strong>
+        <!-- Left: Collapse Toggle & Underline Tabs -->
+        <div style="display: flex; align-items: center; gap: 14px; height: 100%; min-width: 0; flex-shrink: 0;">
+          <button type="button" class="btn-toggle-expand omni-btn omni-btn-ghost omni-btn-sm" aria-expanded="${this.isExpanded ? 'true' : 'false'}" title="${this.isExpanded ? 'Collapse Trade Manager' : 'Expand Trade Manager'}" style="padding: 0 4px; gap: 6px; color: var(--omni-fg-muted);">
+            ${omniIcon(this.isExpanded ? 'chevronDown' : 'chevronRight', 13)}
+            <span style="color: var(--omni-fg); font-size: 11px; font-weight: 600; letter-spacing: 0.05em;">POSITIONS</span>
           </button>
 
           ${
             this.isExpanded
               ? `
-            <div role="tablist" style="display: flex; align-items: center; gap: 2px; background: var(--vela-surface-sunken, var(--ct-bg)); padding: 3px; border-radius: 7px; border: 1px solid var(--vela-border, var(--ct-border));">
-              <button type="button" role="tab" aria-selected="${this.activeTab === 'positions'}" class="tab-btn" data-tab="positions" style="background: ${this.activeTab === 'positions' ? 'rgba(34, 211, 165, 0.16)' : 'transparent'}; color: ${this.activeTab === 'positions' ? 'var(--vela-accent, #22d3a5)' : 'var(--vela-fg-muted, var(--ct-muted))'}; border: ${this.activeTab === 'positions' ? '1px solid rgba(34, 211, 165, 0.35)' : '1px solid transparent'}; border-radius: 5px; padding: 3px 10px; font-size: 11px; font-weight: 700; cursor: pointer; transition: all 0.15s ease; white-space: nowrap;">
-                Positions <span style="opacity:0.8;margin-left:3px;">${posCount}</span>
+            <div role="tablist" class="omni-tabs">
+              <button type="button" role="tab" aria-selected="${this.activeTab === 'positions'}" class="tab-btn omni-tab" data-tab="positions">
+                Open <span class="omni-tab-count">${posCount}</span>
               </button>
-              <button type="button" role="tab" aria-selected="${this.activeTab === 'history'}" class="tab-btn" data-tab="history" style="background: ${this.activeTab === 'history' ? 'rgba(34, 211, 165, 0.16)' : 'transparent'}; color: ${this.activeTab === 'history' ? 'var(--vela-accent, #22d3a5)' : 'var(--vela-fg-muted, var(--ct-muted))'}; border: ${this.activeTab === 'history' ? '1px solid rgba(34, 211, 165, 0.35)' : '1px solid transparent'}; border-radius: 5px; padding: 3px 10px; font-size: 11px; font-weight: 700; cursor: pointer; transition: all 0.15s ease; white-space: nowrap;">
-                History <span style="opacity:0.8;margin-left:3px;">${histCount}</span>
+              <button type="button" role="tab" aria-selected="${this.activeTab === 'history'}" class="tab-btn omni-tab" data-tab="history">
+                History <span class="omni-tab-count">${histCount}</span>
               </button>
-              <button type="button" role="tab" aria-selected="${this.activeTab === 'analytics'}" class="tab-btn" data-tab="analytics" style="background: ${this.activeTab === 'analytics' ? 'rgba(34, 211, 165, 0.16)' : 'transparent'}; color: ${this.activeTab === 'analytics' ? 'var(--vela-accent, #22d3a5)' : 'var(--vela-fg-muted, var(--ct-muted))'}; border: ${this.activeTab === 'analytics' ? '1px solid rgba(34, 211, 165, 0.35)' : '1px solid transparent'}; border-radius: 5px; padding: 3px 10px; font-size: 11px; font-weight: 700; cursor: pointer; transition: all 0.15s ease; white-space: nowrap;">
+              <button type="button" role="tab" aria-selected="${this.activeTab === 'analytics'}" class="tab-btn omni-tab" data-tab="analytics">
                 Analytics
               </button>
             </div>
@@ -448,29 +451,27 @@ export class TradingPanel {
           }
         </div>
 
-        <!-- Right: Compact Account KPI Strip & Close All -->
-        <div style="display: flex; align-items: center; gap: 10px; white-space: nowrap; flex-shrink: 0;">
-          <div style="display: flex; align-items: center; gap: 8px; font-size: 11px; background: var(--vela-surface-elev, var(--ct-panel)); padding: 3px 10px; border-radius: 6px; border: 1px solid var(--vela-border, var(--ct-border));">
-            <span style="width:6px;height:6px;border-radius:50%;background:${env === 'live' ? '#ef4444' : 'var(--vela-accent, #22d3a5)'};"></span>
-            <span style="color: var(--vela-fg-bright, var(--ct-text)); font-weight: 650;">${escapeHtml(brokerName)}</span>
-            <span style="color: var(--vela-fg-muted, var(--ct-muted)); font-size: 10.5px;">${escapeHtml(accNum)}</span>
-            <span style="background: ${env === 'live' ? 'rgba(239,68,68,0.16)' : 'rgba(34,211,165,0.14)'}; color: ${env === 'live' ? '#ef4444' : 'var(--vela-accent, #22d3a5)'}; font-size: 9px; font-weight: 800; padding: 1px 5px; border-radius: 3px; letter-spacing: 0.04em;">
-              ${escapeHtml(env.toUpperCase())}
-            </span>
-            <span style="color: var(--vela-border, var(--ct-border));">│</span>
-            <span style="color: var(--vela-fg-muted, var(--ct-muted));">Bal <strong class="omni-panel-balance-val" style="color: var(--vela-fg-bright, var(--ct-text)); font-variant-numeric: tabular-nums;">${escapeHtml(balanceText)}</strong></span>
-            <span style="color: var(--vela-border, var(--ct-border));">│</span>
-            <span style="color: var(--vela-fg-muted, var(--ct-muted));">Eq <strong class="omni-panel-equity-val" style="color: ${pnlColor}; font-variant-numeric: tabular-nums;">${escapeHtml(equityText)}</strong></span>
-            <span style="color: var(--vela-border, var(--ct-border));">│</span>
-            <span style="color: var(--vela-fg-muted, var(--ct-muted));">PnL <strong class="omni-panel-unrealized-pnl" style="color: ${pnlColor}; font-family: ui-monospace, monospace; font-variant-numeric: tabular-nums;">${escapeHtml(pnlFormatted)}</strong></span>
+        <!-- Right: Calm Flat Inline Metrics -->
+        <div style="display: flex; align-items: center; gap: 14px; white-space: nowrap; flex-shrink: 0; font-size: 11.5px;">
+          <div style="display: flex; align-items: center; gap: 6px; color: var(--omni-fg-muted);">
+            <span class="omni-dot ${env === 'live' ? 'omni-dot-neg' : env === 'demo' ? 'omni-dot-warn' : 'omni-dot-pos'}"></span>
+            <span style="color: var(--omni-fg); font-weight: 500;">${escapeHtml(brokerName)}</span>
+            <span class="omni-num" style="font-size: 11px;">${escapeHtml(accNum)}</span>
+          </div>
+          <span style="width: 1px; height: 12px; background: var(--omni-border);"></span>
+          <div style="display: flex; align-items: center; gap: 14px;">
+            <span style="color: var(--omni-fg-muted);">Bal <strong class="omni-panel-balance-val omni-num" style="color: var(--omni-fg-bright); font-weight: 550; margin-left: 3px;">${escapeHtml(balanceText)}</strong></span>
+            <span style="color: var(--omni-fg-muted);">Eq <strong class="omni-panel-equity-val omni-num" style="color: var(--omni-fg-bright); font-weight: 550; margin-left: 3px;">${escapeHtml(equityText)}</strong></span>
+            <span style="color: var(--omni-fg-muted);">PnL <strong class="omni-panel-unrealized-pnl omni-num" style="color: ${pnlColor}; font-weight: 600; margin-left: 3px;">${escapeHtml(pnlFormatted)}</strong></span>
           </div>
 
           ${
             posCount > 0
               ? `
+            <span style="width: 1px; height: 12px; background: var(--omni-border);"></span>
             <span class="omni-close-all-wrap">
-              <button type="button" class="btn-close-all" style="background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.45); color: #ef4444; font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: 6px; cursor: pointer;">
-                Close All (${posCount})
+              <button type="button" class="btn-close-all omni-btn omni-btn-danger omni-btn-xs">
+                Close all (${posCount})
               </button>
             </span>
           `
@@ -483,7 +484,7 @@ export class TradingPanel {
       ${
         this.isExpanded
           ? `
-        <div class="omni-panel-body" style="flex: 1; overflow-y: auto; overflow-x: auto; padding: 10px 16px; background: var(--vela-surface-sunken, var(--ct-bg));">
+        <div class="omni-panel-body" style="flex: 1; overflow-y: auto; overflow-x: auto; padding: 0; background: var(--omni-bg-canvas);">
           ${this.renderActiveTabContent()}
         </div>
       `
@@ -522,9 +523,9 @@ export class TradingPanel {
       e.stopPropagation();
       this.closeAllConfirming = true;
       closeAllWrap.innerHTML = `
-        <span style="font-size:11px;color:#ef4444;margin-right:4px;">Close ${posCount}?</span>
-        <button type="button" class="btn-confirm-close-all" style="background:#ef4444;color:#fff;border:none;border-radius:4px;padding:3px 8px;font-size:11px;font-weight:700;cursor:pointer;">Yes</button>
-        <button type="button" class="btn-abort-close-all" style="background:none;border:1px solid var(--vela-border, var(--ct-border));color:var(--vela-fg-muted, var(--ct-muted));border-radius:4px;padding:3px 8px;font-size:11px;cursor:pointer;">No</button>
+        <span style="font-size:11px;color:var(--omni-neg);margin-right:4px;">Close ${posCount}?</span>
+        <button type="button" class="btn-confirm-close-all omni-btn omni-btn-danger-solid omni-btn-xs">Yes</button>
+        <button type="button" class="btn-abort-close-all omni-btn omni-btn-ghost omni-btn-xs">No</button>
       `;
       closeAllWrap.querySelector('.btn-abort-close-all')?.addEventListener('click', (ev) => {
         ev.stopPropagation();
@@ -574,39 +575,37 @@ export class TradingPanel {
   private renderPositionsTable(): string {
     if (this.positions.length === 0) {
       return `
-        <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; height: 140px; color: var(--vela-fg-muted, var(--ct-muted)); gap: 8px; border: 1px dashed var(--vela-border, var(--ct-border)); border-radius: 10px; background: var(--vela-surface, var(--ct-panel));">
-          <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="var(--vela-accent, #22d3a5)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.85;">
-            <path d="M3 3v18h18"/><path d="m7 14 4-4 3 3 5-6"/>
-          </svg>
-          <div style="font-size: 13px; font-weight: 650; color: var(--vela-fg-bright, var(--ct-text));">No open positions</div>
-          <div style="font-size: 11.5px; color: var(--vela-fg-muted, var(--ct-muted));">Use the floating <strong style="color: var(--vela-fg, var(--ct-text));">Quick Trade</strong> bar on any chart to place a simulated or live order.</div>
+        <div class="omni-empty" style="height: 100%; min-height: 148px;">
+          <div class="omni-empty-icon">${omniIcon('chartLine', 18)}</div>
+          <div class="omni-empty-title">No open positions</div>
+          <div class="omni-empty-sub">Use Quick Trade on any chart to enter.</div>
         </div>
       `;
     }
 
     const currency = BrokerRegistry.getInstance().getActiveAccount()?.currency || 'USD';
     return `
-      <table style="width: 100%; min-width: 720px; table-layout: fixed; border-collapse: collapse; font-size: 11.5px; text-align: left;">
+      <table class="omni-table" style="min-width: 720px; table-layout: fixed;">
         <thead>
-          <tr style="color: var(--vela-fg-muted, #94a3b8); border-bottom: 1px solid var(--vela-border, var(--ct-border)); text-transform: uppercase; font-size: 10px; letter-spacing: 0.06em;">
-            <th style="width: 12%; padding: 7px 10px;">Symbol</th>
-            <th style="width: 8%; padding: 7px 10px;">Side</th>
-            <th style="width: 8%; padding: 7px 10px;">Volume</th>
-            <th style="width: 12%; padding: 7px 10px;">Entry Price</th>
-            <th style="width: 12%; padding: 7px 10px;">Current Price</th>
-            <th style="width: 10%; padding: 7px 10px;">Stop Loss</th>
-            <th style="width: 10%; padding: 7px 10px;">Take Profit</th>
-            <th style="width: 12%; padding: 7px 10px;">PnL</th>
-            <th style="width: 16%; padding: 7px 10px; text-align: right;">Manage</th>
+          <tr>
+            <th style="width: 12%;">Symbol</th>
+            <th style="width: 7%;">Side</th>
+            <th style="width: 8%; text-align: right;">Volume</th>
+            <th style="width: 12%; text-align: right;">Entry</th>
+            <th style="width: 12%; text-align: right;">Mark</th>
+            <th style="width: 10%; text-align: right;">SL</th>
+            <th style="width: 10%; text-align: right;">TP</th>
+            <th style="width: 13%; text-align: right;">Unrealized</th>
+            <th style="width: 16%; text-align: right;">Actions</th>
           </tr>
         </thead>
         <tbody>
           ${this.positions
             .map((pos) => {
               const isBuy = pos.side === 'buy';
-              const sideColor = isBuy ? '#22c55e' : '#ef4444';
+              const sideColor = isBuy ? 'var(--omni-pos)' : 'var(--omni-neg)';
               const pnl = pos.unrealizedPnL || 0;
-              const pnlColor = pnl >= 0 ? '#4ade80' : '#f87171';
+              const pnlColor = pnl > 0 ? 'var(--omni-pos)' : pnl < 0 ? 'var(--omni-neg)' : 'var(--omni-fg)';
               const pnlFormatted = `${pnl >= 0 ? '+' : '-'}${formatMoney(Math.abs(pnl), currency)}`;
               const safeId = escapeHtml(pos.id);
               const safeSym = escapeHtml(pos.symbol);
@@ -614,39 +613,21 @@ export class TradingPanel {
               const safeTp = pos.takeProfit ? escapeHtml(String(pos.takeProfit)) : '';
 
               return `
-                <tr class="omni-pos-row" data-pos-id="${safeId}" style="border-bottom: 1px solid rgba(255,255,255,0.04); transition: background 0.15s ease;">
-                  <td style="padding: 8px 10px; font-weight: 700; color: var(--vela-fg-bright, #f8fafc); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${safeSym}</td>
-                  <td style="padding: 8px 10px; overflow: hidden; white-space: nowrap;">
-                    <span style="background: ${isBuy ? 'rgba(34,197,94,0.15)' : 'rgba(239,68,68,0.15)'}; color: ${sideColor}; font-weight: 800; padding: 2px 6px; border-radius: 4px; font-size: 10px;">
-                      ${isBuy ? 'BUY' : 'SELL'}
-                    </span>
-                  </td>
-                  <td style="padding: 8px 10px; color: var(--vela-fg, #cbd5e1); font-family: monospace; font-variant-numeric: tabular-nums; overflow: hidden; white-space: nowrap;">${escapeHtml(pos.volume)}</td>
-                  <td style="padding: 8px 10px; color: var(--vela-fg, #cbd5e1); font-family: monospace; font-variant-numeric: tabular-nums; overflow: hidden; white-space: nowrap;">${escapeHtml(pos.entryPrice)}</td>
-                  <td class="omni-pos-cur" style="padding: 8px 10px; color: var(--vela-accent, #22d3a5); font-family: monospace; font-variant-numeric: tabular-nums; overflow: hidden; white-space: nowrap;">${escapeHtml(pos.currentPrice)}</td>
-                  <td style="padding: 8px 10px; color: ${pos.stopLoss ? '#f87171' : 'var(--vela-fg-muted, #94a3b8)'}; font-family: monospace; font-variant-numeric: tabular-nums; overflow: hidden; white-space: nowrap;">
-                    ${safeSl || 'None'}
-                  </td>
-                  <td style="padding: 8px 10px; color: ${pos.takeProfit ? '#4ade80' : 'var(--vela-fg-muted, #94a3b8)'}; font-family: monospace; font-variant-numeric: tabular-nums; overflow: hidden; white-space: nowrap;">
-                    ${safeTp || 'None'}
-                  </td>
-                  <td class="omni-pos-pnl" style="padding: 8px 10px; font-weight: 700; color: ${pnlColor}; font-family: monospace; font-variant-numeric: tabular-nums; font-size: 12px; overflow: hidden; white-space: nowrap;">
-                    ${escapeHtml(pnlFormatted)}
-                  </td>
-                  <td style="padding: 8px 10px; text-align: right; overflow: hidden; white-space: nowrap;">
-                    <div style="display: inline-flex; align-items: center; gap: 6px;">
-                      <button type="button" class="btn-be" data-id="${safeId}" data-entry="${escapeHtml(pos.entryPrice)}" title="Set Stop Loss to Entry Price (Break-Even)" style="background: rgba(34, 211, 165, 0.12); border: 1px solid var(--vela-accent, #22d3a5); color: var(--vela-accent, #22d3a5); font-size: 10px; font-weight: 700; padding: 3px 6px; border-radius: 4px; cursor: pointer;">
-                        BE
-                      </button>
-                      <button type="button" class="btn-edit-sl-tp" data-id="${safeId}" data-sym="${safeSym}" data-sl="${safeSl}" data-tp="${safeTp}" title="Edit Stop Loss and Take Profit" style="background: var(--vela-surface-elev, #1a1d24); border: 1px solid var(--vela-border, #263039); color: var(--vela-fg, #cbd5e1); font-size: 10px; font-weight: 600; padding: 3px 6px; border-radius: 4px; cursor: pointer;">
-                        ✏️ SL/TP
-                      </button>
-                      <button type="button" class="btn-partial-close" data-id="${safeId}" data-sym="${safeSym}" data-vol="${escapeHtml(pos.volume)}" title="Close 50% of position" style="background: rgba(245, 158, 11, 0.15); border: 1px solid rgba(245, 158, 11, 0.3); color: #fbbf24; font-size: 10px; font-weight: 700; padding: 3px 6px; border-radius: 4px; cursor: pointer;">
-                        50%
-                      </button>
-                      <button type="button" class="btn-close-single" data-id="${safeId}" aria-label="Close ${safeSym} position" title="Close position" style="background: rgba(239, 68, 68, 0.18); border: 1px solid #ef4444; color: #f87171; font-size: 10px; font-weight: 700; padding: 3px 7px; border-radius: 4px; cursor: pointer;">
-                        ✕
-                      </button>
+                <tr class="omni-pos-row" data-pos-id="${safeId}">
+                  <td style="font-weight: 600; color: var(--omni-fg-bright);">${safeSym}</td>
+                  <td><span style="color: ${sideColor}; font-weight: 600; font-size: 10.5px;">${isBuy ? 'LONG' : 'SHORT'}</span></td>
+                  <td class="omni-num" style="text-align: right;">${escapeHtml(pos.volume)}</td>
+                  <td class="omni-num" style="text-align: right;">${escapeHtml(pos.entryPrice)}</td>
+                  <td class="omni-pos-cur omni-num" style="text-align: right; color: var(--omni-fg-bright);">${escapeHtml(pos.currentPrice)}</td>
+                  <td class="omni-num" style="text-align: right; color: ${pos.stopLoss ? 'var(--omni-neg)' : 'var(--omni-fg-faint)'};">${safeSl || '—'}</td>
+                  <td class="omni-num" style="text-align: right; color: ${pos.takeProfit ? 'var(--omni-pos)' : 'var(--omni-fg-faint)'};">${safeTp || '—'}</td>
+                  <td class="omni-pos-pnl omni-num" style="text-align: right; font-weight: 600; color: ${pnlColor};">${escapeHtml(pnlFormatted)}</td>
+                  <td style="text-align: right;">
+                    <div style="display: inline-flex; align-items: center; gap: 4px;">
+                      <button type="button" class="btn-be omni-btn omni-btn-secondary omni-btn-xs" data-id="${safeId}" data-entry="${escapeHtml(pos.entryPrice)}" title="Move stop loss to entry (Break-Even)">BE</button>
+                      <button type="button" class="btn-edit-sl-tp omni-btn omni-btn-secondary omni-btn-xs" data-id="${safeId}" data-sym="${safeSym}" data-sl="${safeSl}" data-tp="${safeTp}" title="Edit SL/TP">SL/TP</button>
+                      <button type="button" class="btn-partial-close omni-btn omni-btn-secondary omni-btn-xs" data-id="${safeId}" data-sym="${safeSym}" data-vol="${escapeHtml(pos.volume)}" title="Close 50% of position">50%</button>
+                      <button type="button" class="btn-close-single omni-icon-btn" data-id="${safeId}" aria-label="Close ${safeSym} position" title="Close position" style="color: var(--omni-fg-muted);">${omniIcon('close', 12)}</button>
                     </div>
                   </td>
                 </tr>
@@ -661,12 +642,10 @@ export class TradingPanel {
   private renderHistoryTable(): string {
     if (this.history.length === 0) {
       return `
-        <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; height: 140px; color: var(--vela-fg-muted, var(--ct-muted)); gap: 8px; border: 1px dashed var(--vela-border, var(--ct-border)); border-radius: 10px; background: var(--vela-surface, var(--ct-panel));">
-          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="var(--vela-accent, #22d3a5)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.85;">
-            <path d="M9 12h6m-6 4h6M7 4h10a2 2 0 0 1 2 2v14l-3-2-3 2-3-2-3 2V6a2 2 0 0 1 2-2z"/>
-          </svg>
-          <div style="font-size: 13px; font-weight: 650; color: var(--vela-fg-bright, var(--ct-text));">No trade history yet</div>
-          <div style="font-size: 11.5px; color: var(--vela-fg-muted, var(--ct-muted));">Filled orders and closed positions will appear here automatically.</div>
+        <div class="omni-empty" style="height: 100%; min-height: 148px;">
+          <div class="omni-empty-icon">${omniIcon('history', 18)}</div>
+          <div class="omni-empty-title">No trade history</div>
+          <div class="omni-empty-sub">Filled and closed orders appear here.</div>
         </div>
       `;
     }
@@ -674,23 +653,23 @@ export class TradingPanel {
     const currency = BrokerRegistry.getInstance().getActiveAccount()?.currency || 'USD';
     const truncatedNotice =
       this.history.length > 50
-        ? `<div style="font-size:11px; color:var(--vela-fg-muted, #94a3b8); padding:4px 10px 6px;">Showing latest 50 of ${this.history.length} entries</div>`
+        ? `<div style="font-size:11px; color:var(--omni-fg-muted); padding:6px 12px; border-bottom:1px solid var(--omni-border-subtle);">Showing latest 50 of ${this.history.length} entries</div>`
         : '';
 
     return `
       ${truncatedNotice}
-      <table style="width: 100%; min-width: 700px; table-layout: fixed; border-collapse: collapse; font-size: 11px; text-align: left;">
+      <table class="omni-table" style="min-width: 700px; table-layout: fixed;">
         <thead>
-          <tr style="color: var(--vela-fg-muted, #94a3b8); border-bottom: 1px solid var(--vela-border, #1e293b); text-transform: uppercase; font-size: 10px; letter-spacing: 0.5px;">
-            <th style="width: 11%; padding: 6px 10px;">Time</th>
-            <th style="width: 12%; padding: 6px 10px;">Order ID</th>
-            <th style="width: 12%; padding: 6px 10px;">Symbol</th>
-            <th style="width: 8%; padding: 6px 10px;">Side</th>
-            <th style="width: 10%; padding: 6px 10px;">Action</th>
-            <th style="width: 10%; padding: 6px 10px;">Volume</th>
-            <th style="width: 12%; padding: 6px 10px;">Exec Price</th>
-            <th style="width: 11%; padding: 6px 10px;">Status</th>
-            <th style="width: 14%; padding: 6px 10px; text-align: right;">Realized PnL</th>
+          <tr>
+            <th style="width: 11%;">Time</th>
+            <th style="width: 12%;">Order ID</th>
+            <th style="width: 12%;">Symbol</th>
+            <th style="width: 8%;">Side</th>
+            <th style="width: 10%;">Action</th>
+            <th style="width: 10%; text-align: right;">Volume</th>
+            <th style="width: 12%; text-align: right;">Fill</th>
+            <th style="width: 11%;">Status</th>
+            <th style="width: 14%; text-align: right;">Realized</th>
           </tr>
         </thead>
         <tbody>
@@ -701,31 +680,22 @@ export class TradingPanel {
               const isBuy = h.side === 'buy';
               const pnl = h.realizedPnL;
               const hasPnl = typeof pnl === 'number';
-              const pnlColor = hasPnl ? (pnl >= 0 ? '#4ade80' : '#f87171') : '#94a3b8';
-              const pnlText = hasPnl ? `${pnl >= 0 ? '+' : '-'}${formatMoney(Math.abs(pnl), currency)}` : '--';
-
+              const pnlColor = hasPnl ? (pnl > 0 ? 'var(--omni-pos)' : pnl < 0 ? 'var(--omni-neg)' : 'var(--omni-fg-muted)') : 'var(--omni-fg-faint)';
+              const pnlText = hasPnl ? `${pnl >= 0 ? '+' : '-'}${formatMoney(Math.abs(pnl), currency)}` : '—';
               const orderIdStr = String(h.orderId || '');
               const execPrice = h.fillPrice || 0;
 
               return `
-                <tr style="border-bottom: 1px solid rgba(255,255,255,0.03);">
-                  <td style="padding: 6px 10px; color: var(--vela-fg-muted, #94a3b8); font-family: monospace; font-variant-numeric: tabular-nums; overflow: hidden; white-space: nowrap;">${escapeHtml(timeStr)}</td>
-                  <td style="padding: 6px 10px; color: var(--vela-fg-muted, #94a3b8); font-family: monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(orderIdStr.slice(-10))}</td>
-                  <td style="padding: 6px 10px; font-weight: 700; color: var(--vela-fg-bright, #f8fafc); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(h.symbol)}</td>
-                  <td style="padding: 6px 10px; overflow: hidden; white-space: nowrap;">
-                    <span style="color: ${isBuy ? '#22c55e' : '#ef4444'}; font-weight: 700;">${escapeHtml(String(h.side || '').toUpperCase())}</span>
-                  </td>
-                  <td style="padding: 6px 10px; color: var(--vela-fg-muted, #94a3b8); overflow: hidden; white-space: nowrap;">${escapeHtml(h.action || 'TRADE')}</td>
-                  <td style="padding: 6px 10px; color: var(--vela-fg, #cbd5e1); font-family: monospace; font-variant-numeric: tabular-nums; overflow: hidden; white-space: nowrap;">${escapeHtml(h.volume)}</td>
-                  <td style="padding: 6px 10px; color: var(--vela-accent, #22d3a5); font-family: monospace; font-variant-numeric: tabular-nums; overflow: hidden; white-space: nowrap;">${escapeHtml(execPrice)}</td>
-                  <td style="padding: 6px 10px; overflow: hidden; white-space: nowrap;">
-                    <span style="background: rgba(34,211,165,0.15); color:var(--vela-accent, #22d3a5); font-size:9.5px; padding:1px 5px; border-radius:3px; font-weight:700;">
-                      ${escapeHtml(h.status || 'FILLED')}
-                    </span>
-                  </td>
-                  <td style="padding: 6px 10px; text-align: right; font-weight: 700; color: ${pnlColor}; font-family: monospace; font-variant-numeric: tabular-nums; overflow: hidden; white-space: nowrap;">
-                    ${escapeHtml(pnlText)}
-                  </td>
+                <tr>
+                  <td class="omni-num" style="color: var(--omni-fg-muted);">${escapeHtml(timeStr)}</td>
+                  <td class="omni-num" style="color: var(--omni-fg-muted);">${escapeHtml(orderIdStr.slice(-10))}</td>
+                  <td style="font-weight: 600; color: var(--omni-fg-bright);">${escapeHtml(h.symbol)}</td>
+                  <td style="color: ${isBuy ? 'var(--omni-pos)' : 'var(--omni-neg)'}; font-weight: 600; font-size: 10.5px;">${escapeHtml(String(h.side || '').toUpperCase())}</td>
+                  <td style="color: var(--omni-fg-muted); font-size: 11px;">${escapeHtml(h.action || 'TRADE')}</td>
+                  <td class="omni-num" style="text-align: right;">${escapeHtml(h.volume)}</td>
+                  <td class="omni-num" style="text-align: right; color: var(--omni-fg-bright);">${escapeHtml(execPrice)}</td>
+                  <td><span class="omni-tag">${escapeHtml(h.status || 'FILLED')}</span></td>
+                  <td class="omni-num" style="text-align: right; font-weight: 600; color: ${pnlColor};">${escapeHtml(pnlText)}</td>
                 </tr>
               `;
             })
@@ -752,36 +722,34 @@ export class TradingPanel {
     }
     const totalRealized = grossProfit - grossLoss;
     const profitFactor =
-      grossLoss > 0 ? (grossProfit / grossLoss).toFixed(2) : grossProfit > 0 ? '∞' : '--';
+      grossLoss > 0 ? (grossProfit / grossLoss).toFixed(2) : grossProfit > 0 ? '∞' : '—';
 
     return `
-      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; padding: 10px 0;">
-        <div style="background: var(--vela-surface-elev, #1a1d24); border: 1px solid var(--vela-border, #263039); border-radius: 8px; padding: 12px 16px;">
-          <div style="font-size: 11px; color: var(--vela-fg-muted, #94a3b8); font-weight: 600;">WIN RATE</div>
-          <div style="font-size: 20px; font-weight: 800; color: var(--vela-accent, #22d3a5); margin-top: 4px;">${winRate}%</div>
-          <div style="font-size: 11px; color: var(--vela-fg-muted, #94a3b8); margin-top: 2px;">${winningTrades.length}W / ${losingTrades.length}L (${closedTrades.length} closed)</div>
+      <div class="omni-kpi-grid">
+        <div class="omni-kpi-cell">
+          <div class="omni-section-label" style="margin: 0;">Win Rate</div>
+          <div class="omni-num" style="font-size: 20px; font-weight: 600; color: var(--omni-fg-bright); margin-top: 6px;">${winRate}%</div>
+          <div style="font-size: 11px; color: var(--omni-fg-muted); margin-top: 3px;">${winningTrades.length}W · ${losingTrades.length}L</div>
         </div>
 
-        <div style="background: var(--vela-surface-elev, #1a1d24); border: 1px solid var(--vela-border, #263039); border-radius: 8px; padding: 12px 16px;">
-          <div style="font-size: 11px; color: var(--vela-fg-muted, #94a3b8); font-weight: 600;">NET REALIZED PNL</div>
-          <div style="font-size: 20px; font-weight: 800; color: ${totalRealized >= 0 ? '#4ade80' : '#f87171'}; margin-top: 4px;">
+        <div class="omni-kpi-cell">
+          <div class="omni-section-label" style="margin: 0;">Realized PnL</div>
+          <div class="omni-num" style="font-size: 20px; font-weight: 600; color: ${totalRealized > 0 ? 'var(--omni-pos)' : totalRealized < 0 ? 'var(--omni-neg)' : 'var(--omni-fg-bright)'}; margin-top: 6px;">
             ${totalRealized >= 0 ? '+' : '-'}${escapeHtml(formatMoney(Math.abs(totalRealized), currency))}
           </div>
-          <div style="font-size: 11px; color: var(--vela-fg-muted, #94a3b8); margin-top: 2px;">Cumulative profits</div>
+          <div style="font-size: 11px; color: var(--omni-fg-muted); margin-top: 3px;">${closedTrades.length} closed</div>
         </div>
 
-        <div style="background: var(--vela-surface-elev, #1a1d24); border: 1px solid var(--vela-border, #263039); border-radius: 8px; padding: 12px 16px;">
-          <div style="font-size: 11px; color: var(--vela-fg-muted, #94a3b8); font-weight: 600;">OPEN TRADES COUNT</div>
-          <div style="font-size: 20px; font-weight: 800; color: var(--vela-fg-bright, #f8fafc); margin-top: 4px;">${this.positions.length}</div>
-          <div style="font-size: 11px; color: var(--vela-fg-muted, #94a3b8); margin-top: 2px;">Active in market</div>
+        <div class="omni-kpi-cell">
+          <div class="omni-section-label" style="margin: 0;">Open</div>
+          <div class="omni-num" style="font-size: 20px; font-weight: 600; color: var(--omni-fg-bright); margin-top: 6px;">${this.positions.length}</div>
+          <div style="font-size: 11px; color: var(--omni-fg-muted); margin-top: 3px;">Active positions</div>
         </div>
 
-        <div style="background: var(--vela-surface-elev, #1a1d24); border: 1px solid var(--vela-border, #263039); border-radius: 8px; padding: 12px 16px;">
-          <div style="font-size: 11px; color: var(--vela-fg-muted, #94a3b8); font-weight: 600;">PROFIT FACTOR</div>
-          <div style="font-size: 20px; font-weight: 800; color: var(--vela-accent, #22d3a5); margin-top: 4px;">
-            ${profitFactor}
-          </div>
-          <div style="font-size: 11px; color: var(--vela-fg-muted, #94a3b8); margin-top: 2px;">Gross Profit / Gross Loss</div>
+        <div class="omni-kpi-cell">
+          <div class="omni-section-label" style="margin: 0;">Profit Factor</div>
+          <div class="omni-num" style="font-size: 20px; font-weight: 600; color: var(--omni-fg-bright); margin-top: 6px;">${profitFactor}</div>
+          <div style="font-size: 11px; color: var(--omni-fg-muted); margin-top: 3px;">Gross W / L</div>
         </div>
       </div>
     `;
@@ -800,12 +768,12 @@ export class TradingPanel {
           btn.disabled = true;
           try {
             await registry.modifyPosition({ positionId: id, stopLoss: entry });
-            this.toast(`🛡️ Position moved to Break-Even (SL: ${entry})`);
+            this.toast(`Break-even set (SL: ${entry})`);
             this.pendingHistoryRefresh = true;
             void this.refresh();
           } catch (err: any) {
             btn.disabled = false;
-            this.toast(`❌ Break-Even failed: ${err.message}`);
+            this.toast(`Break-even failed: ${err.message}`);
           }
         }
       });
@@ -819,12 +787,12 @@ export class TradingPanel {
           btn.disabled = true;
           try {
             await registry.closePosition(id);
-            this.toast('✅ Position closed at market price.');
+            this.toast('Position closed at market.');
             this.pendingHistoryRefresh = true;
             void this.refresh();
           } catch (err: any) {
             btn.disabled = false;
-            this.toast(`❌ Close failed: ${err.message}`);
+            this.toast(`Close failed: ${err.message}`);
           }
         }
       });
@@ -843,16 +811,16 @@ export class TradingPanel {
             const halfVol = roundVolumeToStep(vol / 2, spec.stepVolume, 0, vol);
             if (halfVol < spec.minVolume || halfVol >= vol) {
               btn.disabled = false;
-              this.toast(`⚠️ Volume ${vol} is too small to split by 50% (min ${spec.minVolume}).`);
+              this.toast(`Volume ${vol} too small to split (min ${spec.minVolume}).`);
               return;
             }
             await registry.closePosition(id, halfVol);
-            this.toast(`✅ Closed 50% (${halfVol}) of position.`);
+            this.toast(`Closed 50% (${halfVol}).`);
             this.pendingHistoryRefresh = true;
             void this.refresh();
           } catch (err: any) {
             btn.disabled = false;
-            this.toast(`❌ Partial close failed: ${err.message}`);
+            this.toast(`Partial close failed: ${err.message}`);
           }
         }
       });
@@ -874,38 +842,41 @@ export class TradingPanel {
 
   private openEditPositionModal(positionId: string, symbol: string, currentSl: string, currentTp: string): void {
     const modal = document.createElement('div');
-    modal.className = 'ct-overlay';
-    modal.style.zIndex = '1000';
+    modal.className = 'omni-overlay';
 
     const card = document.createElement('div');
-    card.className = 'ct-card';
-    card.style.cssText =
-      'max-width: 400px; padding: 22px; background: var(--vela-surface-elev, #1a1d24); border: 1px solid var(--vela-border, #263039); border-radius: 12px; box-shadow: 0 25px 60px rgba(0,0,0,0.65); font-family: system-ui, sans-serif;';
+    card.className = 'omni-dialog';
+    card.style.width = 'min(380px, 94vw)';
 
     card.innerHTML = `
-        <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--vela-border, #263039); padding-bottom: 12px;">
-          <h3 id="omni-edit-pos-title" style="margin: 0; font-size: 16px; color: var(--vela-fg-bright, #f8fafc); font-weight: 700;">Manage Trade: ${escapeHtml(symbol)}</h3>
-          <button type="button" class="btn-cancel" aria-label="Close dialog" style="background:none; border:none; color:var(--vela-fg-muted, #94a3b8); font-size:18px; cursor:pointer;">✕</button>
+      <div class="omni-dialog-head">
+        <div>
+          <h3 id="omni-edit-pos-title" class="omni-dialog-title">Edit Protection</h3>
+          <p class="omni-dialog-sub">${escapeHtml(symbol)}</p>
+        </div>
+        <button type="button" class="omni-dialog-close btn-cancel" aria-label="Close dialog">${omniIcon('close', 14)}</button>
+      </div>
+
+      <form class="edit-pos-form" style="display: flex; flex-direction: column;">
+        <div class="omni-dialog-body">
+          <div class="omni-field">
+            <label for="omni-edit-pos-sl" class="omni-field-label">Stop Loss</label>
+            <input id="omni-edit-pos-sl" type="number" step="any" min="0" name="sl" value="${escapeHtml(currentSl)}" placeholder="None" class="omni-input omni-num" style="width: 100%;" />
+          </div>
+
+          <div class="omni-field">
+            <label for="omni-edit-pos-tp" class="omni-field-label">Take Profit</label>
+            <input id="omni-edit-pos-tp" type="number" step="any" min="0" name="tp" value="${escapeHtml(currentTp)}" placeholder="None" class="omni-input omni-num" style="width: 100%;" />
+          </div>
+
+          <div class="edit-pos-error" role="alert" style="font-size: 11.5px; color: var(--omni-neg);"></div>
         </div>
 
-        <form class="edit-pos-form" style="display: flex; flex-direction: column; gap: 14px; margin-top: 16px;">
-          <div style="display: flex; flex-direction: column; gap: 4px;">
-            <label for="omni-edit-pos-sl" style="font-size: 12px; color: #f87171; font-weight: 600;">Stop Loss (SL Price)</label>
-            <input id="omni-edit-pos-sl" type="number" step="any" min="0" name="sl" value="${escapeHtml(currentSl)}" placeholder="Leave empty for None" style="padding: 8px 12px; background: var(--vela-surface-sunken, #0b0e11); border: 1px solid var(--vela-border, #263039); border-radius: 6px; color: var(--vela-fg-bright, #f8fafc); font-size: 13px;" />
-          </div>
-
-          <div style="display: flex; flex-direction: column; gap: 4px;">
-            <label for="omni-edit-pos-tp" style="font-size: 12px; color: #4ade80; font-weight: 600;">Take Profit (TP Price)</label>
-            <input id="omni-edit-pos-tp" type="number" step="any" min="0" name="tp" value="${escapeHtml(currentTp)}" placeholder="Leave empty for None" style="padding: 8px 12px; background: var(--vela-surface-sunken, #0b0e11); border: 1px solid var(--vela-border, #263039); border-radius: 6px; color: var(--vela-fg-bright, #f8fafc); font-size: 13px;" />
-          </div>
-
-          <div class="edit-pos-error" role="alert" style="font-size: 11px; color: #ef4444; min-height: 0;"></div>
-
-          <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 6px;">
-            <button type="button" class="btn-cancel" style="background: var(--vela-surface, #12161c); border: 1px solid var(--vela-border, #263039); color: var(--vela-fg, #cbd5e1); padding: 8px 14px; border-radius: 6px; font-size: 12px; font-weight: 600; cursor: pointer;">Cancel</button>
-            <button type="submit" style="background: var(--vela-accent, #22d3a5); color: #0b0e11; border: none; padding: 8px 18px; border-radius: 6px; font-size: 12px; font-weight: 700; cursor: pointer;">Save Protection</button>
-          </div>
-        </form>
+        <div class="omni-dialog-foot omni-dialog-foot-end">
+          <button type="button" class="omni-btn omni-btn-secondary btn-cancel">Cancel</button>
+          <button type="submit" class="omni-btn omni-btn-primary">Save</button>
+        </div>
+      </form>
     `;
 
     modal.appendChild(card);
@@ -947,7 +918,7 @@ export class TradingPanel {
           stopLoss: slVal,
           takeProfit: tpVal,
         });
-        this.toast(`✅ Updated protection for ${symbol}`);
+        this.toast(`Protection updated for ${symbol}`);
         closeModal();
         void this.refresh();
       } catch (err: any) {

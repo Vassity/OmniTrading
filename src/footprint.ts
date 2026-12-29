@@ -6,6 +6,7 @@ import {
 import { estimateTickSize as sharedEstimateTickSize } from './utils/symbol';
 import { readJsonStorage, writeJsonStorage, isPlainObject } from './utils/storage';
 import { attachModalLifecycle } from './ui/modal';
+import { omniIcon } from './ui/icons';
 
 export interface FootprintSettings {
   rowSizeTicks: number; // 0 = auto, or 1, 5, 10, 25, 50
@@ -664,7 +665,7 @@ class FootprintRendererLayer {
     const headerW = Math.min(100, Math.max(70, totalW * 0.12));
 
     // Panel background & top divider
-    ctx.fillStyle = 'rgba(11, 14, 17, 0.92)';
+    ctx.fillStyle = 'rgba(17, 18, 22, 0.94)';
     ctx.fillRect(0, top, totalW, height);
 
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
@@ -790,112 +791,110 @@ export function openFootprintSettingsModal(): void {
   const settings = getFootprintSettings();
 
   const backdrop = document.createElement('div');
-  backdrop.style.cssText = `
-    position: fixed;
-    inset: 0;
-    z-index: 1000;
-    background: rgba(0, 0, 0, 0.72);
-    backdrop-filter: blur(5px);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  `;
+  backdrop.className = 'omni-overlay omni-modal';
 
   const modal = document.createElement('div');
-  modal.style.cssText = `
-    width: 440px;
-    max-width: 94vw;
-    background: var(--vela-surface-elev, var(--ct-panel));
-    border: 1px solid var(--vela-border, var(--ct-border));
-    border-radius: 12px;
-    box-shadow: 0 20px 40px rgba(0, 0, 0, 0.5);
-    overflow: hidden;
-    color: var(--vela-fg, var(--ct-text));
-    font-size: 13px;
+  modal.className = 'omni-dialog';
+  modal.style.width = 'min(480px, 94vw)';
+
+  const renderSwitch = (id: string, checked: boolean) => `
+    <label class="omni-switch">
+      <input type="checkbox" id="${id}" ${checked ? 'checked' : ''} />
+      <span class="omni-switch-track"><span class="omni-switch-thumb"></span></span>
+    </label>
   `;
 
   modal.innerHTML = `
-    <div style="padding: 14px 18px; border-bottom: 1px solid var(--vela-border, var(--ct-border)); display: flex; justify-content: space-between; align-items: center;">
-      <h2 id="omni-fp-settings-title" style="margin: 0; font-weight: 600; font-size: 15px; color: var(--vela-fg-bright, var(--ct-text)); display: flex; align-items: center; gap: 8px;">
-        <span style="display: inline-block; width: 14px; height: 14px; color: var(--vela-accent, #22d3a5);">${FOOTPRINT_ICON_SVG}</span>
-        Footprint Settings
-      </h2>
-      <button type="button" id="fp-modal-close" aria-label="Close footprint settings" style="background: none; border: none; color: var(--vela-fg-muted, var(--ct-muted)); cursor: pointer; font-size: 18px; line-height: 1;">&times;</button>
+    <div class="omni-dialog-head">
+      <div class="omni-dialog-head-text">
+        <span style="color: var(--omni-fg-muted); display: inline-flex;">${omniIcon('sliders', 15)}</span>
+        <h2 id="omni-fp-settings-title" class="omni-dialog-title">Footprint Settings</h2>
+      </div>
+      <button type="button" id="fp-modal-close" class="omni-dialog-close" aria-label="Close footprint settings">${omniIcon('close', 14)}</button>
     </div>
 
-    <div style="padding: 18px; display: flex; flex-direction: column; gap: 14px;">
-      <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
-        <label for="fp-row-size" style="color: var(--vela-fg-muted, var(--ct-muted));">Row size (ticks)</label>
-        <select id="fp-row-size" style="background: var(--vela-surface-sunken, var(--ct-bg)); color: var(--vela-fg-bright, var(--ct-text)); border: 1px solid var(--vela-border, var(--ct-border)); border-radius: 6px; padding: 6px 10px; font-size: 12px; width: 180px;">
-          <option value="0" ${settings.rowSizeTicks === 0 ? 'selected' : ''}>Auto (Adaptive)</option>
-          <option value="1" ${settings.rowSizeTicks === 1 ? 'selected' : ''}>1 tick</option>
-          <option value="5" ${settings.rowSizeTicks === 5 ? 'selected' : ''}>5 ticks</option>
-          <option value="10" ${settings.rowSizeTicks === 10 ? 'selected' : ''}>10 ticks</option>
-          <option value="25" ${settings.rowSizeTicks === 25 ? 'selected' : ''}>25 ticks (BackQuant)</option>
-          <option value="50" ${settings.rowSizeTicks === 50 ? 'selected' : ''}>50 ticks</option>
-        </select>
-      </div>
+    <div class="omni-dialog-body" style="gap: 14px;">
+      <div>
+        <div class="omni-section-label">Display</div>
+        <div class="omni-rows">
+          <div class="omni-row">
+            <label for="fp-row-size" class="omni-row-label">Row size</label>
+            <select id="fp-row-size" class="omni-select" style="min-width: 184px;">
+              <option value="0" ${settings.rowSizeTicks === 0 ? 'selected' : ''}>Auto</option>
+              <option value="1" ${settings.rowSizeTicks === 1 ? 'selected' : ''}>1 tick</option>
+              <option value="5" ${settings.rowSizeTicks === 5 ? 'selected' : ''}>5 ticks</option>
+              <option value="10" ${settings.rowSizeTicks === 10 ? 'selected' : ''}>10 ticks</option>
+              <option value="25" ${settings.rowSizeTicks === 25 ? 'selected' : ''}>25 ticks</option>
+              <option value="50" ${settings.rowSizeTicks === 50 ? 'selected' : ''}>50 ticks</option>
+            </select>
+          </div>
 
-      <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
-        <label for="fp-cells-show" style="color: var(--vela-fg-muted, var(--ct-muted));">Cells show</label>
-        <select id="fp-cells-show" style="background: var(--vela-surface-sunken, var(--ct-bg)); color: var(--vela-fg-bright, var(--ct-text)); border: 1px solid var(--vela-border, var(--ct-border)); border-radius: 6px; padding: 6px 10px; font-size: 12px; width: 180px;">
-          <option value="bid_ask" ${settings.cellsShow === 'bid_ask' ? 'selected' : ''}>Bid x Ask volume</option>
-          <option value="delta" ${settings.cellsShow === 'delta' ? 'selected' : ''}>Delta profile</option>
-          <option value="hyperliquid_net" ${settings.cellsShow === 'hyperliquid_net' ? 'selected' : ''}>Hyperliquid Net Longs</option>
-          <option value="volume" ${settings.cellsShow === 'volume' ? 'selected' : ''}>Total volume bar</option>
-        </select>
-      </div>
+          <div class="omni-row">
+            <label for="fp-cells-show" class="omni-row-label">Cells</label>
+            <select id="fp-cells-show" class="omni-select" style="min-width: 184px;">
+              <option value="bid_ask" ${settings.cellsShow === 'bid_ask' ? 'selected' : ''}>Bid × Ask</option>
+              <option value="delta" ${settings.cellsShow === 'delta' ? 'selected' : ''}>Delta</option>
+              <option value="hyperliquid_net" ${settings.cellsShow === 'hyperliquid_net' ? 'selected' : ''}>Net longs</option>
+              <option value="volume" ${settings.cellsShow === 'volume' ? 'selected' : ''}>Volume</option>
+            </select>
+          </div>
 
-      <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
-        <label for="fp-bar-lengths" style="color: var(--vela-fg-muted, var(--ct-muted));">Bar lengths</label>
-        <select id="fp-bar-lengths" style="background: var(--vela-surface-sunken, var(--ct-bg)); color: var(--vela-fg-bright, var(--ct-text)); border: 1px solid var(--vela-border, var(--ct-border)); border-radius: 6px; padding: 6px 10px; font-size: 12px; width: 180px;">
-          <option value="profile" ${settings.barLengths === 'profile' ? 'selected' : ''}>Within each bar (its shape)</option>
-          <option value="full" ${settings.barLengths === 'full' ? 'selected' : ''}>Full bar width</option>
-        </select>
-      </div>
+          <div class="omni-row">
+            <label for="fp-bar-lengths" class="omni-row-label">Bar length</label>
+            <select id="fp-bar-lengths" class="omni-select" style="min-width: 184px;">
+              <option value="profile" ${settings.barLengths === 'profile' ? 'selected' : ''}>Profile shape</option>
+              <option value="full" ${settings.barLengths === 'full' ? 'selected' : ''}>Full width</option>
+            </select>
+          </div>
 
-      <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
-        <label for="fp-cell-shading" style="color: var(--vela-fg-muted, var(--ct-muted));">Cell shading</label>
-        <select id="fp-cell-shading" style="background: var(--vela-surface-sunken, var(--ct-bg)); color: var(--vela-fg-bright, var(--ct-text)); border: 1px solid var(--vela-border, var(--ct-border)); border-radius: 6px; padding: 6px 10px; font-size: 12px; width: 180px;">
-          <option value="stepped" ${settings.cellShading === 'stepped' ? 'selected' : ''}>In steps (Sierra Chart)</option>
-          <option value="continuous" ${settings.cellShading === 'continuous' ? 'selected' : ''}>Continuous gradient</option>
-          <option value="solid" ${settings.cellShading === 'solid' ? 'selected' : ''}>Solid fill</option>
-        </select>
-      </div>
-
-      <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
-        <label for="fp-show-numbers" style="color: var(--vela-fg-muted, var(--ct-muted));">Show numbers inside cells</label>
-        <input type="checkbox" id="fp-show-numbers" ${settings.showNumbers ? 'checked' : ''} style="cursor: pointer; accent-color: #22d3a5; width: 16px; height: 16px;" />
-      </div>
-
-      <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
-        <label for="fp-highlight-imbalances" style="color: var(--vela-fg-muted, var(--ct-muted));">Highlight Imbalances (ratio)</label>
-        <div style="display: flex; align-items: center; gap: 8px;">
-          <input type="checkbox" id="fp-highlight-imbalances" ${settings.highlightImbalances ? 'checked' : ''} style="cursor: pointer; accent-color: #22d3a5; width: 16px; height: 16px;" />
-          <select id="fp-imbalance-ratio" aria-label="Imbalance ratio" style="background: var(--vela-surface-sunken, var(--ct-bg)); color: var(--vela-fg-bright, var(--ct-text)); border: 1px solid var(--vela-border, var(--ct-border)); border-radius: 6px; padding: 4px 8px; font-size: 12px; width: 88px;">
-            <option value="2.0" ${settings.imbalanceRatio === 2.0 ? 'selected' : ''}>200%</option>
-            <option value="3.0" ${settings.imbalanceRatio === 3.0 ? 'selected' : ''}>300% (3:1)</option>
-            <option value="4.0" ${settings.imbalanceRatio === 4.0 ? 'selected' : ''}>400%</option>
-            <option value="5.0" ${settings.imbalanceRatio === 5.0 ? 'selected' : ''}>500%</option>
-          </select>
+          <div class="omni-row">
+            <label for="fp-cell-shading" class="omni-row-label">Shading</label>
+            <select id="fp-cell-shading" class="omni-select" style="min-width: 184px;">
+              <option value="stepped" ${settings.cellShading === 'stepped' ? 'selected' : ''}>Stepped</option>
+              <option value="continuous" ${settings.cellShading === 'continuous' ? 'selected' : ''}>Gradient</option>
+              <option value="solid" ${settings.cellShading === 'solid' ? 'selected' : ''}>Solid</option>
+            </select>
+          </div>
         </div>
       </div>
 
-      <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
-        <label for="fp-highlight-poc" style="color: var(--vela-fg-muted, var(--ct-muted));">Highlight POC (Point of Control)</label>
-        <input type="checkbox" id="fp-highlight-poc" ${settings.highlightPoc ? 'checked' : ''} style="cursor: pointer; accent-color: #22d3a5; width: 16px; height: 16px;" />
-      </div>
+      <div>
+        <div class="omni-section-label">Order Flow</div>
+        <div class="omni-rows">
+          <div class="omni-row">
+            <label for="fp-show-numbers" class="omni-row-label">Cell numbers</label>
+            ${renderSwitch('fp-show-numbers', settings.showNumbers)}
+          </div>
 
-      <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
-        <label for="fp-bar-stats" style="color: var(--vela-fg-muted, var(--ct-muted));">Bar statistics table (below chart)</label>
-        <input type="checkbox" id="fp-bar-stats" ${settings.showBarStatistics ? 'checked' : ''} style="cursor: pointer; accent-color: #22d3a5; width: 16px; height: 16px;" />
+          <div class="omni-row">
+            <label for="fp-highlight-imbalances" class="omni-row-label">Imbalances</label>
+            <div class="omni-row-control">
+              <select id="fp-imbalance-ratio" class="omni-select" aria-label="Imbalance ratio" style="min-width: 108px;">
+                <option value="2.0" ${settings.imbalanceRatio === 2.0 ? 'selected' : ''}>200% (2:1)</option>
+                <option value="3.0" ${settings.imbalanceRatio === 3.0 ? 'selected' : ''}>300% (3:1)</option>
+                <option value="4.0" ${settings.imbalanceRatio === 4.0 ? 'selected' : ''}>400% (4:1)</option>
+                <option value="5.0" ${settings.imbalanceRatio === 5.0 ? 'selected' : ''}>500% (5:1)</option>
+              </select>
+              ${renderSwitch('fp-highlight-imbalances', settings.highlightImbalances)}
+            </div>
+          </div>
+
+          <div class="omni-row">
+            <label for="fp-highlight-poc" class="omni-row-label">Point of Control</label>
+            ${renderSwitch('fp-highlight-poc', settings.highlightPoc)}
+          </div>
+
+          <div class="omni-row">
+            <label for="fp-bar-stats" class="omni-row-label">Stats table</label>
+            ${renderSwitch('fp-bar-stats', settings.showBarStatistics)}
+          </div>
+        </div>
       </div>
     </div>
 
-    <div style="padding: 12px 18px; border-top: 1px solid var(--vela-border, var(--ct-border)); display: flex; justify-content: flex-end; gap: 10px; background: var(--vela-surface, var(--ct-bg));">
-      <button type="button" id="fp-reset-btn" style="background: transparent; color: var(--vela-fg-muted, var(--ct-muted)); border: 1px solid var(--vela-border, var(--ct-border)); border-radius: 6px; padding: 6px 14px; font-size: 12px; cursor: pointer;">Defaults</button>
-      <button type="button" id="fp-done-btn" style="background: var(--vela-accent, #22d3a5); color: #0b0e11; font-weight: 600; border: none; border-radius: 6px; padding: 6px 18px; font-size: 12px; cursor: pointer;">Done</button>
+    <div class="omni-dialog-foot">
+      <button type="button" id="fp-reset-btn" class="omni-btn omni-btn-ghost omni-btn-sm">Reset</button>
+      <button type="button" id="fp-done-btn" class="omni-btn omni-btn-primary">Done</button>
     </div>
   `;
 

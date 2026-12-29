@@ -6,6 +6,7 @@ import {
   writeJsonStorage,
   writeStringStorage,
 } from './utils/storage';
+import { omniIcon } from './ui/icons';
 
 const STORAGE_FAV_OPEN = 'omni-fav-bar-open';
 const STORAGE_FAV_POS = 'omni-fav-bar-pos';
@@ -184,14 +185,16 @@ export class FavoritesBarController {
       z-index: 1000;
       display: flex;
       align-items: center;
-      background: var(--vela-surface, #1e293b);
-      border: 1px solid var(--vela-border, #334155);
+      background: var(--omni-bg-elev, rgba(22, 24, 29, 0.94));
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid var(--omni-border, rgba(255, 255, 255, 0.09));
       border-radius: 8px;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
-      padding: 3px 6px;
-      gap: 3px;
+      box-shadow: var(--omni-shadow-menu, 0 12px 32px rgba(0, 0, 0, 0.5));
+      padding: 3px 5px;
+      gap: 2px;
       user-select: none;
-      font-family: inherit;
+      font-family: var(--omni-font, inherit);
     `;
 
     // Make Draggable
@@ -252,8 +255,8 @@ export class FavoritesBarController {
     const handle = document.createElement('div');
     handle.className = 'vela-fav-handle';
     handle.title = 'Drag toolbar';
-    handle.style.cssText = 'cursor: grab; display: flex; align-items: center; padding: 4px 3px; color: var(--vela-fg-muted, #94a3b8);';
-    handle.innerHTML = '<svg width="8" height="16" viewBox="0 0 8 16" fill="currentColor"><circle cx="2" cy="3" r="1.2"/><circle cx="6" cy="3" r="1.2"/><circle cx="2" cy="8" r="1.2"/><circle cx="6" cy="8" r="1.2"/><circle cx="2" cy="13" r="1.2"/><circle cx="6" cy="13" r="1.2"/></svg>';
+    handle.style.cssText = 'cursor: grab; display: flex; align-items: center; padding: 4px 2px; color: var(--omni-fg-faint, rgba(255,255,255,0.34));';
+    handle.innerHTML = omniIcon('grip', 11);
     this.barEl.appendChild(handle);
 
     // Favorite Tool Buttons
@@ -266,26 +269,32 @@ export class FavoritesBarController {
       btn.setAttribute('aria-label', formatToolTitle(toolType));
       btn.setAttribute('aria-pressed', this.armedTool === toolType ? 'true' : 'false');
       btn.style.cssText = `
-        width: 32px;
-        height: 32px;
-        border-radius: 6px;
+        width: 28px;
+        height: 28px;
+        border-radius: 5px;
         border: none;
-        background: ${this.armedTool === toolType ? 'var(--vela-hover, rgba(255,255,255,0.15))' : 'transparent'};
-        color: ${this.armedTool === toolType ? 'var(--vela-accent, #22d3a5)' : 'var(--vela-fg-muted, #94a3b8)'};
+        background: ${this.armedTool === toolType ? 'var(--omni-bg-active, rgba(255,255,255,0.12))' : 'transparent'};
+        color: ${this.armedTool === toolType ? 'var(--omni-fg-bright, #f4f5f7)' : 'var(--omni-fg-muted, #868a96)'};
         display: flex;
         align-items: center;
         justify-content: center;
         cursor: pointer;
-        padding: 0;
-        transition: all 0.15s ease;
+        padding: 5px;
+        transition: background 100ms ease, color 100ms ease;
       `;
-      btn.innerHTML = TOOL_ICONS[toolType] || '<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><circle cx="8" cy="8" r="4"/></svg>';
+      btn.innerHTML = TOOL_ICONS[toolType] || '<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><circle cx="8" cy="8" r="3"/></svg>';
 
       btn.addEventListener('mouseenter', () => {
-        if (this.armedTool !== toolType) btn.style.background = 'var(--vela-hover, rgba(255,255,255,0.08))';
+        if (this.armedTool !== toolType) {
+          btn.style.background = 'var(--omni-bg-hover, rgba(255,255,255,0.06))';
+          btn.style.color = 'var(--omni-fg-bright, #f4f5f7)';
+        }
       });
       btn.addEventListener('mouseleave', () => {
-        if (this.armedTool !== toolType) btn.style.background = 'transparent';
+        if (this.armedTool !== toolType) {
+          btn.style.background = 'transparent';
+          btn.style.color = 'var(--omni-fg-muted, #868a96)';
+        }
       });
 
       btn.addEventListener('click', (e) => {
@@ -298,29 +307,16 @@ export class FavoritesBarController {
 
     // Divider
     const div = document.createElement('div');
-    div.style.cssText = 'width: 1px; height: 18px; background: var(--vela-border, #334155); margin: 0 3px;';
+    div.style.cssText = 'width: 1px; height: 16px; background: var(--omni-border-subtle, rgba(255,255,255,0.08)); margin: 0 3px;';
     this.barEl.appendChild(div);
 
     // Close button
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
-    closeBtn.className = 'vela-fav-close-btn';
+    closeBtn.className = 'vela-fav-close-btn omni-icon-btn';
     closeBtn.title = 'Hide favorite drawings bar';
     closeBtn.setAttribute('aria-label', 'Hide favorite drawings bar');
-    closeBtn.style.cssText = `
-      width: 24px;
-      height: 24px;
-      border-radius: 4px;
-      border: none;
-      background: transparent;
-      color: var(--vela-fg-muted, #94a3b8);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      cursor: pointer;
-      font-size: 13px;
-    `;
-    closeBtn.innerHTML = '✕';
+    closeBtn.innerHTML = omniIcon('close', 12);
     closeBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       this.hide();

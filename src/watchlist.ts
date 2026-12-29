@@ -10,6 +10,7 @@ import {
   writeStringStorage,
 } from './utils/storage';
 import { attachModalLifecycle } from './ui/modal';
+import { omniIcon } from './ui/icons';
 
 const WATCHLIST_STORAGE_KEY = 'omni-watchlist-v1';
 const WATCHLIST_OPTIONS_KEY = 'omni-watchlist-options';
@@ -225,7 +226,7 @@ export class WatchlistManager {
     this.headerHandle = header;
     this.isOpen = true;
     body.classList.add('vw-dock-body');
-    body.style.cssText = 'height: 100%; display: flex; flex-direction: column; overflow: hidden; background: var(--vela-surface, #1e293b); font-family: inherit; color: var(--vela-fg-bright, #f8fafc); position: relative;';
+    body.style.cssText = 'height: 100%; display: flex; flex-direction: column; overflow: hidden; background: var(--omni-bg-surface, var(--vela-surface, #111216)); font-family: var(--omni-font, inherit); color: var(--omni-fg, #d1d4dc); position: relative;';
     this.applyPersistedWidth();
     this.render();
   }
@@ -411,7 +412,7 @@ export class WatchlistManager {
       if (chgEl && nextChange !== undefined && Number.isFinite(nextChange)) {
         chgEl.textContent = `${nextChange >= 0 ? '+' : ''}${nextChange.toFixed(2)}%`;
         chgEl.className = `vcol-chg-val ${nextChange >= 0 ? 'bull' : 'bear'}`;
-        chgEl.style.color = nextChange >= 0 ? '#22d3a5' : '#ef4444';
+        chgEl.style.color = nextChange >= 0 ? 'var(--omni-pos, #10b981)' : 'var(--omni-neg, #ef4444)';
       }
     }
   }
@@ -425,24 +426,30 @@ export class WatchlistManager {
     onSubmit: (value: string) => void;
   }): void {
     const overlay = document.createElement('div');
-    overlay.className = 'ct-overlay omni-modal';
-    overlay.style.cssText =
-      'position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,0.65);display:flex;align-items:center;justify-content:center;padding:16px;';
+    overlay.className = 'omni-overlay omni-modal';
+    overlay.style.zIndex = '10000';
 
     const dialog = document.createElement('div');
-    dialog.style.cssText =
-      'width:360px;max-width:94vw;background:var(--vela-surface,#1e293b);border:1px solid var(--vela-border,#334155);border-radius:10px;padding:18px;box-shadow:0 16px 36px rgba(0,0,0,0.5);color:var(--vela-fg-bright,#f8fafc);';
+    dialog.className = 'omni-dialog';
+    dialog.style.width = 'min(360px, 94vw)';
 
     const titleId = 'vw-prompt-title';
     const inputId = 'vw-prompt-input';
     dialog.innerHTML = `
-      <h3 id="${titleId}" style="margin:0 0 12px;font-size:15px;font-weight:600;">${escapeHtml(opts.title)}</h3>
-      <label for="${inputId}" style="display:block;font-size:12px;color:var(--vela-fg-muted,#94a3b8);margin-bottom:6px;">${escapeHtml(opts.label)}</label>
-      <input id="${inputId}" type="text" placeholder="${escapeHtml(opts.placeholder)}" style="width:100%;box-sizing:border-box;padding:8px 10px;border-radius:6px;border:1px solid var(--vela-border,#334155);background:var(--vela-bg,#0f172a);color:inherit;font-size:13px;outline:none;" />
-      <div class="vw-prompt-error" style="min-height:16px;font-size:11px;color:#ef4444;margin-top:6px;"></div>
-      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
-        <button type="button" class="vw-prompt-cancel" style="padding:6px 14px;border-radius:6px;border:1px solid var(--vela-border,#334155);background:transparent;color:var(--vela-fg-muted,#94a3b8);cursor:pointer;font-size:12px;">Cancel</button>
-        <button type="button" class="vw-prompt-submit" style="padding:6px 14px;border-radius:6px;border:none;background:var(--vela-accent,#22d3a5);color:#0f172a;font-weight:600;cursor:pointer;font-size:12px;">${escapeHtml(opts.submitLabel)}</button>
+      <div class="omni-dialog-head">
+        <div class="omni-dialog-head-text">
+          <h3 id="${titleId}" class="omni-dialog-title">${escapeHtml(opts.title)}</h3>
+        </div>
+        <button type="button" class="omni-dialog-close vw-prompt-cancel-x" aria-label="Close">${omniIcon('close', 13)}</button>
+      </div>
+      <div class="omni-dialog-body" style="gap:6px;">
+        <label for="${inputId}" class="omni-field-label">${escapeHtml(opts.label)}</label>
+        <input id="${inputId}" type="text" class="omni-input" placeholder="${escapeHtml(opts.placeholder)}" style="width:100%;" />
+        <div class="vw-prompt-error" style="min-height:15px;font-size:11px;color:var(--omni-neg,#ef4444);"></div>
+      </div>
+      <div class="omni-dialog-foot omni-dialog-foot-end">
+        <button type="button" class="omni-btn omni-btn-secondary omni-btn-sm vw-prompt-cancel">Cancel</button>
+        <button type="button" class="omni-btn omni-btn-primary omni-btn-sm vw-prompt-submit">${escapeHtml(opts.submitLabel)}</button>
       </div>
     `;
     overlay.appendChild(dialog);
@@ -471,6 +478,7 @@ export class WatchlistManager {
       opts.onSubmit(val);
     };
 
+    dialog.querySelector('.vw-prompt-cancel-x')?.addEventListener('click', close);
     dialog.querySelector('.vw-prompt-cancel')?.addEventListener('click', close);
     dialog.querySelector('.vw-prompt-submit')?.addEventListener('click', commit);
     input.addEventListener('keydown', (e) => {
@@ -492,37 +500,25 @@ export class WatchlistManager {
     this.closeContextMenu();
 
     const menu = document.createElement('div');
-    menu.className = 'vw-context-menu';
+    menu.className = 'vw-context-menu omni-menu';
     menu.setAttribute('role', 'menu');
     menu.style.cssText = `
-      position: fixed;
-      top: ${Math.min(window.innerHeight - 200, Math.max(8, e.clientY))}px;
-      left: ${Math.min(window.innerWidth - 180, Math.max(8, e.clientX))}px;
-      z-index: 10000;
-      background: var(--vela-surface, #1e293b);
-      border: 1px solid var(--vela-border, #334155);
-      border-radius: 6px;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
-      padding: 4px 0;
-      font-size: 13px;
-      min-width: 160px;
-      display: flex;
-      flex-direction: column;
+      top: ${Math.min(window.innerHeight - 220, Math.max(8, e.clientY))}px;
+      left: ${Math.min(window.innerWidth - 190, Math.max(8, e.clientX))}px;
+      min-width: 176px;
     `;
 
     menu.innerHTML = `
-      <button type="button" role="menuitem" class="vw-ctx-item" data-act="rename" style="width:100%;text-align:left;background:transparent;border:none;color:inherit;padding:7px 14px;cursor:pointer;font-size:inherit;">✏ Rename</button>
-      ${item.type === 'symbol' ? '<button type="button" role="menuitem" class="vw-ctx-item" data-act="add-sec" style="width:100%;text-align:left;background:transparent;border:none;color:inherit;padding:7px 14px;cursor:pointer;font-size:inherit;">+ Add Section Above</button>' : ''}
-      <div class="vw-ctx-divider" style="height:1px;background:var(--vela-border,#334155);margin:4px 0;"></div>
-      <button type="button" role="menuitem" class="vw-ctx-item" data-act="move-up" style="width:100%;text-align:left;background:transparent;border:none;color:inherit;padding:7px 14px;cursor:pointer;font-size:inherit;">↑ Move Up</button>
-      <button type="button" role="menuitem" class="vw-ctx-item" data-act="move-down" style="width:100%;text-align:left;background:transparent;border:none;color:inherit;padding:7px 14px;cursor:pointer;font-size:inherit;">↓ Move Down</button>
-      <div class="vw-ctx-divider" style="height:1px;background:var(--vela-border,#334155);margin:4px 0;"></div>
-      <button type="button" role="menuitem" class="vw-ctx-item danger" data-act="remove" style="width:100%;text-align:left;background:transparent;border:none;padding:7px 14px;cursor:pointer;color:#ef4444;font-size:inherit;">✕ Remove</button>
+      <button type="button" role="menuitem" class="vw-ctx-item omni-menu-item" data-act="rename">${omniIcon('edit', 12)}<span>Rename</span></button>
+      ${item.type === 'symbol' ? `<button type="button" role="menuitem" class="vw-ctx-item omni-menu-item" data-act="add-sec">${omniIcon('plus', 12)}<span>Add Section Above</span></button>` : ''}
+      <div class="vw-ctx-divider omni-menu-sep"></div>
+      <button type="button" role="menuitem" class="vw-ctx-item omni-menu-item" data-act="move-up">${omniIcon('arrowUp', 12)}<span>Move Up</span></button>
+      <button type="button" role="menuitem" class="vw-ctx-item omni-menu-item" data-act="move-down">${omniIcon('arrowDown', 12)}<span>Move Down</span></button>
+      <div class="vw-ctx-divider omni-menu-sep"></div>
+      <button type="button" role="menuitem" class="vw-ctx-item omni-menu-item danger" data-act="remove">${omniIcon('trash', 12)}<span>Remove</span></button>
     `;
 
     menu.querySelectorAll<HTMLButtonElement>('.vw-ctx-item').forEach((el) => {
-      el.addEventListener('mouseenter', () => (el.style.background = 'var(--vela-hover, rgba(255,255,255,0.08))'));
-      el.addEventListener('mouseleave', () => (el.style.background = 'transparent'));
       el.addEventListener('click', (ev) => {
         ev.stopPropagation();
         const act = el.dataset.act;
@@ -601,46 +597,47 @@ export class WatchlistManager {
     if (!this.dockEl) return;
 
     this.dockEl.innerHTML = `
-      <div class="vw-header" style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid var(--vela-border,#334155);flex:none;">
-        <div class="vw-title" style="font-weight:600;font-size:14px;">
+      <div class="vw-header" style="display:flex;align-items:center;justify-content:space-between;padding:9px 12px;border-bottom:1px solid var(--omni-border-subtle,rgba(255,255,255,0.06));flex:none;">
+        <div class="vw-title" style="font-weight:600;font-size:12px;letter-spacing:-0.01em;color:var(--omni-fg-bright,#f4f5f7);">
           <span>Watchlist</span>
         </div>
-        <div class="vw-actions" style="display:flex;align-items:center;gap:6px;">
-          <button type="button" class="vw-text-btn vw-add-sec-btn" title="Add Section divider" style="padding:3px 8px;font-size:11px;border-radius:4px;border:1px solid var(--vela-border,#334155);background:transparent;color:var(--vela-fg-muted,#94a3b8);cursor:pointer;">+ Section</button>
+        <div class="vw-actions" style="display:flex;align-items:center;gap:4px;">
+          <button type="button" class="omni-btn omni-btn-ghost omni-btn-xs vw-add-sec-btn" title="Add Section divider" style="gap:3px;">${omniIcon('plus', 10)}<span>Section</span></button>
           <div class="vw-opt-dropdown" style="position:relative;">
-            <button type="button" class="vw-icon-btn vw-gear-btn" title="Display Options" style="padding:4px 6px;border-radius:4px;border:none;background:transparent;color:var(--vela-fg-muted,#94a3b8);cursor:pointer;">⚙</button>
-            <div class="vw-opt-menu" style="display:none;position:absolute;top:calc(100% + 4px);right:0;background:var(--vela-surface,#1e293b);border:1px solid var(--vela-border,#334155);border-radius:6px;box-shadow:0 8px 24px rgba(0,0,0,0.4);padding:8px;min-width:180px;z-index:9999;">
-              <label style="display:flex;align-items:center;gap:8px;font-size:12px;margin-bottom:6px;cursor:pointer;">
-                <input type="checkbox" data-opt="showChange" ${this.options.showChange ? 'checked' : ''} />
+            <button type="button" class="omni-icon-btn vw-gear-btn" aria-label="Display Options" title="Display Options">${omniIcon('settings', 13)}</button>
+            <div class="vw-opt-menu omni-menu" style="display:none;position:absolute;top:calc(100% + 4px);right:0;min-width:206px;padding:8px 10px;gap:8px;z-index:9999;">
+              <div class="omni-menu-title" style="padding:0 0 4px;border-bottom:1px solid var(--omni-border-subtle);">Columns</div>
+              <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px;color:var(--omni-fg);cursor:pointer;">
                 <span>Show Change %</span>
+                <span class="omni-switch"><input type="checkbox" data-opt="showChange" ${this.options.showChange ? 'checked' : ''} /><span class="omni-switch-track"><span class="omni-switch-thumb"></span></span></span>
               </label>
-              <label style="display:flex;align-items:center;gap:8px;font-size:12px;margin-bottom:6px;cursor:pointer;">
-                <input type="checkbox" data-opt="showPrice" ${this.options.showPrice ? 'checked' : ''} />
+              <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px;color:var(--omni-fg);cursor:pointer;">
                 <span>Show Last Price</span>
+                <span class="omni-switch"><input type="checkbox" data-opt="showPrice" ${this.options.showPrice ? 'checked' : ''} /><span class="omni-switch-track"><span class="omni-switch-thumb"></span></span></span>
               </label>
-              <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer;">
-                <input type="checkbox" data-opt="abbreviate" ${this.options.abbreviate ? 'checked' : ''} />
+              <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px;color:var(--omni-fg);cursor:pointer;">
                 <span>Abbreviate (EUR/USD)</span>
+                <span class="omni-switch"><input type="checkbox" data-opt="abbreviate" ${this.options.abbreviate ? 'checked' : ''} /><span class="omni-switch-track"><span class="omni-switch-thumb"></span></span></span>
               </label>
             </div>
           </div>
-          <button type="button" class="vw-icon-btn vw-close-btn" aria-label="Close Watchlist" title="Close Watchlist" style="padding:4px 6px;border-radius:4px;border:none;background:transparent;color:var(--vela-fg-muted,#94a3b8);cursor:pointer;font-size:13px;">✕</button>
+          <button type="button" class="omni-icon-btn vw-close-btn" aria-label="Close Watchlist" title="Close Watchlist">${omniIcon('close', 13)}</button>
         </div>
       </div>
 
-      <div class="vw-add-row" style="display:flex;flex-direction:column;gap:4px;padding:8px 14px;border-bottom:1px solid var(--vela-border,#334155);flex:none;">
-        <div style="display:flex;gap:6px;">
-          <input type="text" class="vw-input" aria-label="Add symbol ticker" placeholder="Add symbol (e.g. GBPUSD)" spellcheck="false" style="flex:1;background:var(--vela-bg,#0f172a);border:1px solid var(--vela-border,#334155);border-radius:6px;padding:5px 8px;font-size:12px;color:inherit;outline:none;" />
-          <button type="button" class="vw-add-btn" style="padding:5px 10px;background:var(--vela-accent,#22d3a5);color:#0f172a;font-weight:600;border:none;border-radius:6px;font-size:12px;cursor:pointer;">+ Add</button>
+      <div class="vw-add-row" style="display:flex;flex-direction:column;gap:4px;padding:8px 12px;border-bottom:1px solid var(--omni-border-subtle,rgba(255,255,255,0.06));flex:none;">
+        <div style="display:flex;gap:6px;width:100%;">
+          <input type="text" class="vw-input omni-input" aria-label="Add symbol ticker" placeholder="Add symbol (e.g. GBPUSD)" spellcheck="false" style="flex:1;min-width:0;height:28px;" />
+          <button type="button" class="vw-add-btn omni-btn omni-btn-secondary omni-btn-sm" style="height:28px;flex:none;">Add</button>
         </div>
-        <div class="vw-add-feedback" style="display:none;font-size:11px;color:#f59e0b;"></div>
+        <div class="vw-add-feedback" style="display:none;font-size:11px;color:var(--omni-warn,#eab308);"></div>
       </div>
 
-      <div class="vw-col-headers" style="display:flex;align-items:center;padding:6px 14px;font-size:11px;color:var(--vela-fg-muted,#94a3b8);border-bottom:1px solid var(--vela-border,#334155);flex:none;text-transform:uppercase;">
-        <span style="flex:1;min-width:0;">Symbol</span>
+      <div class="vw-col-headers" style="display:flex;align-items:center;padding:6px 12px;font-size:10px;font-weight:600;letter-spacing:0.06em;color:var(--omni-fg-muted,#868a96);border-bottom:1px solid var(--omni-border-subtle,rgba(255,255,255,0.06));flex:none;text-transform:uppercase;">
+        <span style="flex:1;min-width:0;padding-left:16px;">Symbol</span>
         ${this.options.showPrice ? '<span style="min-width:74px;text-align:right;">Last</span>' : ''}
         ${this.options.showChange ? '<span style="min-width:58px;text-align:right;">Chg %</span>' : ''}
-        <span style="width:24px;flex:none;"></span>
+        <span style="width:22px;flex:none;"></span>
       </div>
 
       <div class="vw-list" id="vw-items-container" style="flex:1;overflow-y:auto;overflow-x:hidden;"></div>
@@ -654,7 +651,7 @@ export class WatchlistManager {
     const optMenu = this.dockEl.querySelector('.vw-opt-menu') as HTMLElement;
     gearBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      optMenu.style.display = optMenu.style.display === 'block' ? 'none' : 'block';
+      optMenu.style.display = optMenu.style.display === 'flex' ? 'none' : 'flex';
     });
 
     optMenu.querySelectorAll('input[type="checkbox"]').forEach((chk) => {
@@ -816,8 +813,8 @@ export class WatchlistManager {
 
     if (items.length === 0) {
       const empty = document.createElement('div');
-      empty.style.cssText = 'padding:24px 14px;text-align:center;font-size:12px;color:var(--vela-fg-muted,#94a3b8);';
-      empty.textContent = 'No symbols yet. Add one above to track live prices.';
+      empty.className = 'omni-empty';
+      empty.innerHTML = `<div class="omni-empty-title">No symbols yet</div><div class="omni-empty-sub">Add a ticker above to track live prices.</div>`;
       container.appendChild(empty);
       return;
     }
@@ -828,13 +825,13 @@ export class WatchlistManager {
         sec.className = 'vw-section-divider';
         sec.draggable = true;
         sec.dataset.index = String(index);
-        sec.style.cssText = 'padding:8px 14px 4px;font-size:11px;font-weight:700;color:var(--vela-fg-muted,#94a3b8);text-transform:uppercase;letter-spacing:0.5px;display:flex;align-items:center;justify-content:space-between;cursor:grab;user-select:none;transition:background 0.15s, border 0.15s;';
+        sec.style.cssText = 'padding:10px 12px 4px;font-size:10px;font-weight:600;color:var(--omni-fg-muted,#868a96);text-transform:uppercase;letter-spacing:0.07em;display:flex;align-items:center;justify-content:space-between;cursor:grab;user-select:none;transition:background 100ms ease,border 100ms ease;';
         sec.innerHTML = `
-          <div style="display:flex;align-items:center;gap:6px;flex:1;overflow:hidden;">
-            <span class="vw-drag-handle" title="Drag to reorder" style="cursor:grab;color:#64748b;font-size:12px;opacity:0.6;user-select:none;">⋮⋮</span>
+          <div style="display:flex;align-items:center;gap:5px;flex:1;overflow:hidden;">
+            <span class="vw-drag-handle" title="Drag to reorder" style="cursor:grab;color:var(--omni-fg-faint);opacity:0.55;user-select:none;display:inline-flex;">${omniIcon('grip', 11)}</span>
             <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(item.value)}</span>
           </div>
-          <button type="button" class="vw-sec-more" aria-label="Section options" style="background:transparent;border:none;color:inherit;cursor:pointer;font-size:12px;opacity:0.75;padding:0 4px;" title="Section Options">⋮</button>
+          <button type="button" class="vw-sec-more omni-icon-btn" aria-label="Section options" style="width:20px;height:20px;" title="Section Options">${omniIcon('moreVertical', 12)}</button>
         `;
 
         this.attachDragEvents(sec, index, container);
@@ -863,12 +860,12 @@ export class WatchlistManager {
         row.style.cssText = `
           display: flex;
           align-items: center;
-          padding: 7px 14px;
+          height: 30px;
+          padding: 0 12px;
           cursor: pointer;
-          border-bottom: 1px solid var(--vela-border, #334155);
-          font-size: 13px;
-          background: ${isActive ? 'var(--vela-hover, rgba(255,255,255,0.08))' : 'transparent'};
-          transition: background 0.15s ease, border 0.15s ease;
+          border-left: 2px solid ${isActive ? 'var(--omni-fg-bright, #f4f5f7)' : 'transparent'};
+          font-size: 12px;
+          background: ${isActive ? 'var(--omni-bg-active, rgba(255,255,255,0.09))' : 'transparent'};
           user-select: none;
         `;
 
@@ -876,7 +873,7 @@ export class WatchlistManager {
 
         row.addEventListener('mouseenter', () => {
           if (!row.classList.contains('active') && !row.classList.contains('dragging')) {
-            row.style.background = 'var(--vela-hover, rgba(255,255,255,0.05))';
+            row.style.background = 'var(--omni-bg-hover, rgba(255,255,255,0.055))';
           }
         });
         row.addEventListener('mouseleave', () => {
@@ -894,18 +891,18 @@ export class WatchlistManager {
           ? `${chgVal >= 0 ? '+' : ''}${chgVal.toFixed(2)}%`
           : '—';
         const chgCls = chgVal !== undefined && Number.isFinite(chgVal)
-          ? (chgVal >= 0 ? 'color:#22d3a5;' : 'color:#ef4444;')
-          : 'color:var(--vela-fg-muted,#94a3b8);';
+          ? (chgVal >= 0 ? 'color:var(--omni-pos,#10b981);' : 'color:var(--omni-neg,#ef4444);')
+          : 'color:var(--omni-fg-muted,#868a96);';
         const chgState = chgVal !== undefined && Number.isFinite(chgVal)
           ? (chgVal >= 0 ? 'bull' : 'bear')
           : '';
 
         row.innerHTML = `
-          <span class="vw-drag-handle" title="Drag to reorder" style="cursor:grab;color:#64748b;font-size:12px;opacity:0.6;padding-right:6px;user-select:none;flex:none;">⋮⋮</span>
-          <span style="flex:1;min-width:0;font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${displaySym}</span>
-          ${this.options.showPrice ? `<span class="vcol-price-val" style="min-width:74px;text-align:right;font-variant-numeric:tabular-nums;font-size:12px;flex:none;">${escapeHtml(priceStr)}</span>` : ''}
-          ${this.options.showChange ? `<span class="vcol-chg-val ${chgState}" style="min-width:58px;text-align:right;font-variant-numeric:tabular-nums;font-size:12px;flex:none;${chgCls}">${escapeHtml(chgStr)}</span>` : ''}
-          <button type="button" class="vcol-del-btn" aria-label="Options for ${displaySym}" style="width:24px;flex:none;text-align:right;background:transparent;border:none;color:var(--vela-fg-muted,#94a3b8);opacity:0.75;font-size:12px;cursor:pointer;padding:0;" title="Options / Remove">⋮</button>
+          <span class="vw-drag-handle" title="Drag to reorder" style="cursor:grab;color:var(--omni-fg-faint);opacity:0.45;padding-right:5px;user-select:none;flex:none;display:inline-flex;">${omniIcon('grip', 11)}</span>
+          <span style="flex:1;min-width:0;font-weight:600;font-size:12px;color:var(--omni-fg-bright,#f4f5f7);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${displaySym}</span>
+          ${this.options.showPrice ? `<span class="vcol-price-val omni-num" style="min-width:74px;text-align:right;font-size:11.5px;color:var(--omni-fg,#d1d4dc);flex:none;">${escapeHtml(priceStr)}</span>` : ''}
+          ${this.options.showChange ? `<span class="vcol-chg-val omni-num ${chgState}" style="min-width:58px;text-align:right;font-size:11px;font-weight:500;flex:none;background:transparent;padding:0;${chgCls}">${escapeHtml(chgStr)}</span>` : ''}
+          <button type="button" class="vcol-del-btn omni-icon-btn" aria-label="Options for ${displaySym}" style="width:22px;height:22px;flex:none;" title="Options / Remove">${omniIcon('moreVertical', 12)}</button>
         `;
 
         const activateSymbol = () => {
