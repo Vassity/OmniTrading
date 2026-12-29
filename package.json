@@ -33,7 +33,7 @@
   },
   "homepage": "https://github.com/Vassity/OmniTrading#readme",
   "dependencies": {
-    "@luxalgo/vela": "0.10.1",
+    "@luxalgo/vela": "0.10.21",
     "ws": "^8.18.0"
   },
   "devDependencies": {
