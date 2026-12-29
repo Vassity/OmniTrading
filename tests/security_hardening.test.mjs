@@ -8,7 +8,7 @@
  * 4. POST /api/brokers/save rejects invalid brokerId traversal characters.
  * 5. GET /api/auth/url returns 400 cleanly when app credentials are not configured.
  * 6. No in-development broker adapter persists credentials to localStorage.
- * 7. Zero legacy 777Business branding or personal /home/shadow paths remain in tracked files.
+ * 7. Zero legacy branding or personal home directory paths remain in tracked files.
  * 8. Frontend boots CSRF session token via api.getSession() and treats watchlist.isOpen as boolean.
  *
  * Copyright (c) 2026 Vassity
@@ -69,7 +69,13 @@ describe('Security Hardening & Privacy Regression Suite', () => {
     tmpConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omni-sec-test-'));
     serverProc = spawn('node', ['server/omni-server.mjs'], {
       cwd: ROOT,
-      env: { ...process.env, PORT: String(TEST_PORT), HOST: '127.0.0.1', OMNI_CONFIG_DIR: tmpConfigDir },
+      env: {
+        ...process.env,
+        PORT: String(TEST_PORT),
+        HOST: '127.0.0.1',
+        OMNI_CONFIG_DIR: tmpConfigDir,
+        OMNI_OFFLINE_TEST: '1',
+      },
       stdio: 'pipe',
     });
 
@@ -147,15 +153,21 @@ describe('Security Hardening & Privacy Regression Suite', () => {
     }
   });
 
-  test('7. Zero legacy 777Business or personal /home/shadow paths remain in tracked files', () => {
+  test('7. Zero legacy branding or personal home paths remain in tracked files', () => {
+    const legacyBrand = ['777', 'Business'].join('');
+    const legacyArtifactId = ['65cf', 'ee9b'].join('');
+    const homeDir = os.homedir();
+    const genericHomeRe = /\/(?:home|Users)\/(?!user\b|username\b|yourname\b|runner\b|node\b)[A-Za-z0-9._-]+/;
     const tracked = execSync('git ls-files', { cwd: ROOT, encoding: 'utf8' }).trim().split('\n');
     for (const file of tracked) {
       if (/\.(png|jpg|jpeg|mp3|wav|svg|ico|woff2)$/i.test(file)) continue;
-      if (file === 'tests/security_hardening.test.mjs') continue;
       const content = fs.readFileSync(path.join(ROOT, file), 'utf8');
-      assert.ok(!content.includes('777Business'), `Legacy 777Business found in ${file}`);
-      assert.ok(!content.includes('/home/shadow'), `Personal path /home/shadow found in ${file}`);
-      assert.ok(!content.includes('65cfee9b'), `Old artifact UUID found in ${file}`);
+      assert.ok(!content.includes(legacyBrand), `Legacy branding found in ${file}`);
+      if (homeDir && homeDir !== '/') {
+        assert.ok(!content.includes(homeDir), `Local home path found in ${file}`);
+      }
+      assert.ok(!genericHomeRe.test(content), `Personal Unix home path found in ${file}`);
+      assert.ok(!content.includes(legacyArtifactId), `Old artifact UUID found in ${file}`);
     }
   });
 

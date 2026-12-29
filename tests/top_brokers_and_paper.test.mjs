@@ -69,28 +69,28 @@ describe('Top 5 Brokers Credential Schema Validation', () => {
   });
 
   test('Binance validates API key, secret, and environment selection', () => {
-    const valid = { apiKey: 'binance-key-123', secretKey: 'binance-secret-456', environment: 'demo' };
+    const valid = { apiKey: 'example-key', secretKey: 'example-secret', environment: 'demo' };
     for (const f of BINANCE_SCHEMA.fields) {
       if (f.required) assert.ok(valid[f.name], `Field ${f.name} must be present`);
     }
   });
 
   test('Alpaca validates API Key ID (PK/AK) and Secret Key', () => {
-    const valid = { apiKeyId: 'PK1234567890', secretKey: 'alpaca-sec-999', environment: 'paper' };
+    const valid = { apiKeyId: 'PK_EXAMPLE_ID', secretKey: 'example-secret', environment: 'paper' };
     for (const f of ALPACA_SCHEMA.fields) {
       if (f.required) assert.ok(valid[f.name], `Field ${f.name} must be present`);
     }
   });
 
   test('OANDA validates v20 Personal Access Token and Account ID', () => {
-    const valid = { personalAccessToken: 'bearer-token-123', accountId: '101-004-9876543-001', environment: 'demo' };
+    const valid = { personalAccessToken: 'example-token', accountId: '101-004-0000000-001', environment: 'demo' };
     for (const f of OANDA_SCHEMA.fields) {
       if (f.required) assert.ok(valid[f.name], `Field ${f.name} must be present`);
     }
   });
 
   test('MetaTrader 5 validates Server name, Login number, and Password', () => {
-    const valid = { serverName: 'ICMarketsSC-Demo', login: '50123456', password: 'InvestorPass123', environment: 'demo' };
+    const valid = { serverName: 'ExampleBroker-Demo', login: '10000001', password: 'example-password', environment: 'demo' };
     for (const f of MT5_SCHEMA.fields) {
       if (f.required) assert.ok(valid[f.name], `Field ${f.name} must be present`);
     }

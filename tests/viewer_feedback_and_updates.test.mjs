@@ -15,6 +15,7 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
@@ -25,12 +26,20 @@ const rootDir = path.resolve(__dirname, '..');
 
 const TEST_PORT = 8798;
 let serverProc = null;
+let tmpConfigDir = null;
 
 describe('Viewer Feedback & Update System Verification Suite', () => {
   before(async () => {
+    tmpConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omni-viewer-cfg-'));
     serverProc = spawn('node', ['server/omni-server.mjs'], {
       cwd: rootDir,
-      env: { ...process.env, PORT: String(TEST_PORT), HOST: '127.0.0.1' },
+      env: {
+        ...process.env,
+        PORT: String(TEST_PORT),
+        HOST: '127.0.0.1',
+        OMNI_CONFIG_DIR: tmpConfigDir,
+        OMNI_OFFLINE_TEST: '1',
+      },
       stdio: 'pipe',
     });
 
@@ -46,6 +55,7 @@ describe('Viewer Feedback & Update System Verification Suite', () => {
 
   after(() => {
     if (serverProc) serverProc.kill();
+    if (tmpConfigDir) fs.rmSync(tmpConfigDir, { recursive: true, force: true });
   });
 
   test('1. Windows startup launcher configures shell option and esbuild fallback', () => {

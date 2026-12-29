@@ -361,21 +361,22 @@ describe('Order Flow, Footprint, Heatmap & Quad Layout Test Suite', () => {
     assert.ok(panelCode.includes('prevScrollTop = prevBody ? prevBody.scrollTop : 0'), 'Must capture scroll position before DOM update');
     assert.ok(panelCode.includes('newBody.scrollTop = prevScrollTop'), 'Must restore scroll position after DOM update');
 
-    // 3. Verify Quick Trade Duplicate Element Shield in src/quickTrade.ts
+    // 3. Verify Quick Trade Duplicate Element Shield & safe missing-quote abort in src/quickTrade.ts
     const qtCode = fs.readFileSync(path.resolve('src/quickTrade.ts'), 'utf8');
     assert.ok(qtCode.includes("hostEl.querySelectorAll('.omni-quick-trade-widget').forEach"), 'Must purge duplicate widgets on cell mount');
-    assert.ok(qtCode.includes("cleanSym.includes('ETH')") && qtCode.includes('3400.0'), 'Must provide realistic asset price fallbacks for non-BTC instruments');
+    assert.ok(!qtCode.includes('3400.0'), 'Must not fabricate hardcoded fallback execution prices');
+    assert.ok(qtCode.includes('no live quote available'), 'Must abort cleanly when no live quote exists');
   });
 
-  test('11. Ultra-compact minimalist floating controls, right-aligned position tags & USDJPY Sell PnL', async () => {
+  test('11. Compact minimalist floating controls, right-aligned position tags & USDJPY Sell PnL', async () => {
     const fs = await import('node:fs');
     const path = await import('node:path');
 
-    // 1. Ultra-compact styling in index.html
+    // 1. Compact styling in index.html
     const htmlCode = fs.readFileSync(path.resolve('index.html'), 'utf8');
-    assert.ok(htmlCode.includes('.vela-cell-corner-controls') && htmlCode.includes('height: 15px;'), 'Corner controls must be 15px ultra compact');
-    assert.ok(htmlCode.includes('.omni-qt-bar') && htmlCode.includes('height: 15px;'), 'Quick trade bar must be 15px ultra compact');
-    assert.ok(htmlCode.includes('opacity: 0.35;'), 'Floating toolbars must have minimalist 0.35 idle opacity');
+    assert.ok(htmlCode.includes('.vela-cell-corner-controls') && htmlCode.includes('height: 24px;'), 'Corner controls must be compact 24px height');
+    assert.ok(htmlCode.includes('.omni-qt-bar') && htmlCode.includes('height: 24px;'), 'Quick trade bar must be compact 24px height');
+    assert.ok(htmlCode.includes('opacity: 0.86;') && htmlCode.includes('opacity: 0.9;'), 'Floating toolbars must soften idle opacity and brighten on hover');
 
     // 2. Position tags and TP/SL bracket tags alignment options (left, middle, right with left as default)
     const overlayCode = fs.readFileSync(path.resolve('src/ui/chartPositionsOverlay.ts'), 'utf8');

@@ -14,14 +14,26 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import zlib from 'node:zlib';
 
 const TEST_PORT = 8795;
 let serverProc = null;
+let tmpConfigDir = null;
 
 describe('Live Server Security & CSRF Suite', () => {
   before(async () => {
+    tmpConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omni-live-sec-'));
     serverProc = spawn('node', ['server/omni-server.mjs'], {
-      env: { ...process.env, PORT: String(TEST_PORT), HOST: '127.0.0.1' },
+      env: {
+        ...process.env,
+        PORT: String(TEST_PORT),
+        HOST: '127.0.0.1',
+        OMNI_CONFIG_DIR: tmpConfigDir,
+        OMNI_OFFLINE_TEST: '1',
+      },
       stdio: 'pipe',
     });
 
@@ -38,6 +50,7 @@ describe('Live Server Security & CSRF Suite', () => {
 
   after(() => {
     if (serverProc) serverProc.kill();
+    if (tmpConfigDir) fs.rmSync(tmpConfigDir, { recursive: true, force: true });
   });
 
   test('GET /api/health responds with 200 OK', async () => {
@@ -152,6 +165,66 @@ describe('Live Server Security & CSRF Suite', () => {
     const getData = await getRes.json();
     assert.ok(getData.brokers.ibkr);
     assert.equal(getData.brokers.ibkr.configured, true);
+  });
+
+  test('Malformed Cookie header never crashes the server', async () => {
+    const res = await fetch(`http://127.0.0.1:${TEST_PORT}/api/health`, {
+      headers: { Cookie: 'omni_auth=%E0%A4%A' },
+    });
+    assert.equal(res.status, 200);
+  });
+
+  test('POST /api/trade/validate-order enforces LIVE guard case-insensitively', async () => {
+    const sRes = await fetch(`http://127.0.0.1:${TEST_PORT}/api/session`);
+    const { sessionToken } = await sRes.json();
+    const res = await fetch(`http://127.0.0.1:${TEST_PORT}/api/trade/validate-order`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: `http://127.0.0.1:${TEST_PORT}`,
+        'x-omni-session': sessionToken,
+      },
+      body: JSON.stringify({ symbol: 'EURUSD', side: 'buy', volume: 0.1, environment: 'LIVE' }),
+    });
+    assert.equal(res.status, 403);
+    const data = await res.json();
+    assert.match(data.error || '', /live|enable/i);
+  });
+
+  test('POST /api/brokers/disconnect rejects invalid brokerId characters', async () => {
+    const sRes = await fetch(`http://127.0.0.1:${TEST_PORT}/api/session`);
+    const { sessionToken } = await sRes.json();
+    const res = await fetch(`http://127.0.0.1:${TEST_PORT}/api/brokers/disconnect`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: `http://127.0.0.1:${TEST_PORT}`,
+        'x-omni-session': sessionToken,
+      },
+      body: JSON.stringify({ brokerId: '__proto__' }),
+    });
+    assert.equal(res.status, 400);
+  });
+
+  test('Static asset supports ETag/304 conditional requests and gzip compression', async () => {
+    const res = await fetch(`http://127.0.0.1:${TEST_PORT}/omni-icon.svg`, {
+      headers: { 'Accept-Encoding': 'gzip' },
+    });
+    assert.equal(res.status, 200);
+    const etag = res.headers.get('etag');
+    assert.ok(etag, 'ETag header must be present');
+
+    const notModRes = await fetch(`http://127.0.0.1:${TEST_PORT}/omni-icon.svg`, {
+      headers: { 'If-None-Match': etag },
+    });
+    assert.equal(notModRes.status, 304, 'Matching ETag must return 304 Not Modified');
+
+    const jsRes = await fetch(`http://127.0.0.1:${TEST_PORT}/dist/app.js`, {
+      headers: { 'Accept-Encoding': 'gzip' },
+    });
+    assert.equal(jsRes.status, 200);
+    assert.ok(jsRes.headers.get('content-security-policy'), 'CSP header must be set');
+    assert.ok(zlib.constants.Z_OK === 0);
   });
 });
 

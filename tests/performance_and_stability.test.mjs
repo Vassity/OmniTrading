@@ -16,6 +16,7 @@ import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -23,12 +24,23 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 const TEST_PORT = 8796;
 let serverProc = null;
+let tmpConfigDir = null;
+let tmpIndicatorsDir = null;
 
 describe('Performance & Stability Verification Suite', () => {
   before(async () => {
+    tmpConfigDir = await fs.mkdtemp(path.join(os.tmpdir(), 'omni-perf-cfg-'));
+    tmpIndicatorsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'omni-perf-ind-'));
     serverProc = spawn('node', ['server/omni-server.mjs'], {
       cwd: ROOT_DIR,
-      env: { ...process.env, PORT: String(TEST_PORT), HOST: '127.0.0.1' },
+      env: {
+        ...process.env,
+        PORT: String(TEST_PORT),
+        HOST: '127.0.0.1',
+        OMNI_CONFIG_DIR: tmpConfigDir,
+        OMNI_CUSTOM_INDICATORS_DIR: tmpIndicatorsDir,
+        OMNI_OFFLINE_TEST: '1',
+      },
       stdio: 'pipe',
     });
 
@@ -44,10 +56,8 @@ describe('Performance & Stability Verification Suite', () => {
 
   after(async () => {
     if (serverProc) serverProc.kill();
-    // Clean up any test indicator created
-    try {
-      await fs.rm(path.join(ROOT_DIR, 'custom-indicators', 'test_perf_indicator.pine'), { force: true });
-    } catch {}
+    if (tmpConfigDir) await fs.rm(tmpConfigDir, { recursive: true, force: true });
+    if (tmpIndicatorsDir) await fs.rm(tmpIndicatorsDir, { recursive: true, force: true });
   });
 
   test('1. Debounce Auto-Save coalesces rapid edit bursts', async () => {
@@ -170,9 +180,6 @@ describe('Performance & Stability Verification Suite', () => {
     const travData = await travRes.json();
     assert.equal(travData.filename, 'evil.pine', 'Directory traversal stripped to basename');
     assert.equal(travData.url, '/custom-indicators/evil.pine');
-
-    // Clean up evil.pine
-    await fs.rm(path.join(ROOT_DIR, 'custom-indicators', 'evil.pine'), { force: true });
   });
 
   test('4. Server DEFAULT_CTRADER_HOSTS constant is resolved without ReferenceError', async () => {
