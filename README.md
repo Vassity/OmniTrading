@@ -149,6 +149,18 @@ Open **`http://127.0.0.1:8787`** in your browser and start trading in Paper mode
   npm run add:pine
   ```
 
+### AssetFeed mentions (optional)
+
+A built-in indicator that shows how many people mentioned the charted stock, ETF, coin, forex pair or commodity each day, as columns in a pane under the chart. It appears in the indicator picker only when the server is started with a key, and stays off until you add it. It needs your own [AssetFeed API key](https://assetfeed.com/market-data/api?utm_source=github&utm_medium=pr&utm_campaign=integrations&utm_content=OmniTrading):
+
+```bash
+ASSETFEED_API_KEY=your-key npm start
+```
+
+In PowerShell: `$env:ASSETFEED_API_KEY="your-key"; npm start`
+
+Switch the chart to **1D**, open the indicator picker and choose **AssetFeed mentions**. The local server sends the request, so the key never reaches the browser. It asks for the last 7 days by default; if your key includes a longer history, raise **Days to request** in the indicator settings. A rejected key, too many days or a key with no requests left is shown as a message inside the pane. The counts run late, so the newest column can be from the day before yesterday and the latest candles stay empty; the pane writes out the newest count and its date. Index CFDs such as US500 are not covered. The counts are attention data, not prices or trading signals.
+
 ---
 
 ## Adding a Broker Adapter
