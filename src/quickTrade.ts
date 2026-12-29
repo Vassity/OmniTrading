@@ -20,6 +20,9 @@ import type { VelaWorkspace } from '@luxalgo/vela/workspace';
 import { BrokerRegistry } from './brokers/registry';
 import type { OrderSide, SymbolSpec } from './brokers/types';
 import { playExecutionSound } from './alerts';
+import { escapeHtml } from './utils/html';
+import { normalizeSymbol, roundVolumeToStep } from './utils/symbol';
+import { attachModalLifecycle } from './ui/modal';
 
 interface QuickTradePrefs {
   lots: number;
@@ -89,27 +92,34 @@ export class QuickTradeWidget {
   private cellWidgets = new Map<string, { el: HTMLElement; cell: any; spec: SymbolSpec }>();
   private currentCell: any = null;
   private lastQuotes = new Map<string, { bid: number; ask: number }>();
+  private readonly MAX_QUOTES = 150;
+  private listenerAbort: AbortController | null = null;
 
   constructor(
     private readonly getWorkspace: () => VelaWorkspace | null,
     private readonly toast: (msg: string) => void,
   ) {
     (window as any).__omniQuickTrade = this;
+    this.listenerAbort = new AbortController();
 
-    const handleTick = (e: any) => {
-      const detail = e.detail;
+    const handleTick = (e: Event) => {
+      const detail = (e as CustomEvent).detail;
       if (!detail?.symbol) return;
-      const cleanTick = String(detail.symbol).toUpperCase().replace(/[\/\s_-]/g, '');
+      const cleanTick = normalizeSymbol(detail.symbol);
       const price = Number(detail.price || detail.bid || detail.ask || 0);
-      if (price > 0) {
+      if (cleanTick && Number.isFinite(price) && price > 0) {
         const bid = Number(detail.bid) > 0 ? Number(detail.bid) : price;
         const ask = Number(detail.ask) > 0 ? Number(detail.ask) : price;
+        if (this.lastQuotes.size >= this.MAX_QUOTES && !this.lastQuotes.has(cleanTick)) {
+          const oldest = this.lastQuotes.keys().next().value;
+          if (oldest !== undefined) this.lastQuotes.delete(oldest);
+        }
         this.lastQuotes.set(cleanTick, { bid, ask });
       }
     };
 
-    window.addEventListener('vela:price-tick', handleTick);
-    window.addEventListener('omni:price-tick', handleTick);
+    window.addEventListener('vela:price-tick', handleTick, { signal: this.listenerAbort.signal });
+    window.addEventListener('omni:price-tick', handleTick, { signal: this.listenerAbort.signal });
   }
 
   public isVisible(): boolean {
@@ -282,26 +292,25 @@ export class QuickTradeWidget {
   private renderWidget(entry: { el: HTMLElement; cell: any; spec: SymbolSpec }): void {
     const { el, cell, spec } = entry;
     const sym = cell.symbol || spec.symbol || 'Instrument';
+    const safeSym = escapeHtml(sym);
     const step = spec.stepVolume || 0.01;
     const minVol = spec.minVolume || 0.01;
 
-    // Compact layout: SELL, Lot Stepper, BUY, 1-Click toggle.
-    // Removed price displays from buttons and removed expandable TP/SL panel per user instructions.
     el.innerHTML = `
       <div class="omni-qt-bar">
         <div class="omni-qt-drag-handle" title="Drag widget (Double click to reset)">⋮⋮</div>
-        <button type="button" class="omni-qt-btn omni-qt-sell btn-sell" title="Market Sell ${sym}">
+        <button type="button" class="omni-qt-btn omni-qt-sell btn-sell" title="Market Sell ${safeSym}" aria-label="Market Sell ${safeSym}">
           <span class="omni-qt-lbl">SELL</span>
         </button>
         <div class="omni-qt-qty-wrap">
-          <button type="button" class="omni-qt-stepper btn-lot-down" title="Decrease lots">−</button>
-          <input type="number" class="omni-qt-qty-input input-lots" value="${this.prefs.lots}" step="${step}" min="${minVol}" />
-          <button type="button" class="omni-qt-stepper btn-lot-up" title="Increase lots">+</button>
+          <button type="button" class="omni-qt-stepper btn-lot-down" title="Decrease lots" aria-label="Decrease lot size">−</button>
+          <input type="number" class="omni-qt-qty-input input-lots" aria-label="Order volume" value="${this.prefs.lots}" step="${step}" min="${minVol}" />
+          <button type="button" class="omni-qt-stepper btn-lot-up" title="Increase lots" aria-label="Increase lot size">+</button>
         </div>
-        <button type="button" class="omni-qt-btn omni-qt-buy btn-buy" title="Market Buy ${sym}">
+        <button type="button" class="omni-qt-btn omni-qt-buy btn-buy" title="Market Buy ${safeSym}" aria-label="Market Buy ${safeSym}">
           <span class="omni-qt-lbl">BUY</span>
         </button>
-        <button type="button" class="omni-qt-instant-toggle btn-instant-toggle ${this.prefs.instantExecution ? 'active' : ''}" title="${this.prefs.instantExecution ? 'One-Click Trading is ON (instant execution)' : 'One-Click Trading is OFF (orders require confirmation)'}">
+        <button type="button" class="omni-qt-instant-toggle btn-instant-toggle ${this.prefs.instantExecution ? 'active' : ''}" aria-pressed="${this.prefs.instantExecution ? 'true' : 'false'}" title="${this.prefs.instantExecution ? 'One-Click Trading is ON (instant execution)' : 'One-Click Trading is OFF (orders require confirmation)'}">
           ⚡ 1-Click
         </button>
       </div>
@@ -337,8 +346,8 @@ export class QuickTradeWidget {
 
     lotsInput?.addEventListener('change', () => {
       const val = parseFloat(lotsInput.value);
-      if (!isNaN(val) && val >= minVol) {
-        this.setLots(val);
+      if (Number.isFinite(val) && val >= minVol && val <= maxVol) {
+        this.setLots(roundVolumeToStep(val, step, minVol, maxVol));
       } else {
         lotsInput.value = String(this.prefs.lots);
       }
@@ -402,7 +411,7 @@ export class QuickTradeWidget {
       return;
     }
 
-    const cleanSym = String(sym).toUpperCase().replace(/[\/\s_-]/g, '');
+    const cleanSym = normalizeSymbol(sym);
     const quote = this.lastQuotes.get(cleanSym);
     let estPrice = side === 'buy' ? (quote?.ask || 0) : (quote?.bid || 0);
 
@@ -423,7 +432,7 @@ export class QuickTradeWidget {
     }
     if (!estPrice || estPrice <= 0) {
       try {
-        const qRes = await fetch(`/api/market/quote?symbol=${encodeURIComponent(cleanSym)}`);
+        const qRes = await fetch(`/api/market/quote?symbol=${encodeURIComponent(cleanSym)}`, { cache: 'no-store' });
         if (qRes.ok) {
           const qData = await qRes.json();
           estPrice = side === 'buy' ? Number(qData.ask) : Number(qData.bid);
@@ -432,28 +441,9 @@ export class QuickTradeWidget {
         /* ignore */
       }
     }
-    if (!estPrice || estPrice <= 0) {
-      if (cleanSym.includes('BTC')) {
-        estPrice = 65000.0;
-      } else if (cleanSym.includes('ETH')) {
-        estPrice = 3400.0;
-      } else if (cleanSym.includes('SOL')) {
-        estPrice = 180.0;
-      } else if (cleanSym.includes('XRP')) {
-        estPrice = 0.55;
-      } else if (cleanSym.includes('DOGE')) {
-        estPrice = 0.15;
-      } else if (cleanSym === 'XAUUSD' || cleanSym.includes('GOLD')) {
-        estPrice = 2720.0;
-      } else if (cleanSym === 'USOIL' || cleanSym.includes('CRUDE') || cleanSym.includes('OIL')) {
-        estPrice = 71.5;
-      } else if (cleanSym.includes('JPY')) {
-        estPrice = 153.5;
-      } else if (cleanSym.length === 6 && (cleanSym.endsWith('USD') || cleanSym.startsWith('EUR') || cleanSym.startsWith('GBP'))) {
-        estPrice = 1.085;
-      } else {
-        estPrice = 100.0;
-      }
+    if (!Number.isFinite(estPrice) || estPrice <= 0) {
+      this.toast(`⚠️ Cannot place order: no live quote available for ${cleanSym}. Wait for chart data to load.`);
+      return;
     }
 
     const orderParams = {
@@ -478,11 +468,14 @@ export class QuickTradeWidget {
     estPrice: number;
     digits: number;
   }): void {
-    document.querySelectorAll('.omni-trade-confirm-modal').forEach((m) => m.remove());
-
     const modal = document.createElement('div');
     modal.className = 'omni-trade-confirm-modal ct-overlay';
     modal.style.zIndex = '1000';
+
+    const card = document.createElement('div');
+    card.className = 'ct-card';
+    card.style.cssText =
+      'max-width:440px; padding:22px; background:var(--vela-surface-elev, #1a1d24); border: 1px solid var(--vela-border, #263039); border-radius:12px; box-shadow:0 25px 60px rgba(0,0,0,0.65);';
 
     const sideLabel = params.side.toUpperCase();
     const sideColor = params.side === 'buy' ? '#089981' : '#f23645';
@@ -490,35 +483,36 @@ export class QuickTradeWidget {
     const registry = BrokerRegistry.getInstance();
     const adapter = registry.getActiveAdapter();
     const account = registry.getActiveAccount();
-    const brokerName = adapter.name.split('(')[0].trim();
-    const env = account?.environment || 'paper';
+    const brokerName = escapeHtml(adapter.name.split('(')[0].trim());
+    const envRaw = String(account?.environment || 'paper');
+    const env = escapeHtml(envRaw.toUpperCase());
+    const safeSymbol = escapeHtml(params.symbol);
 
-    modal.innerHTML = `
-      <div class="ct-card" style="max-width:440px; padding:22px; background:var(--vela-surface-elev, #1a1d24); border: 1px solid var(--vela-border, #263039); border-radius:12px; box-shadow:0 25px 60px rgba(0,0,0,0.8);">
+    card.innerHTML = `
         <header class="ct-header" style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--vela-border, #263039); padding-bottom:12px;">
           <div>
-            <h2 style="margin:0; font-size:16px; font-weight:700; color:#f8fafc; display:flex; align-items:center; gap:8px;">
+            <h2 id="omni-qt-confirm-title" style="margin:0; font-size:16px; font-weight:700; color:var(--vela-fg-bright, #f8fafc); display:flex; align-items:center; gap:8px;">
               <span>Confirm Order</span>
-              <span style="font-size:11px; padding:2px 6px; border-radius:4px; background:${env === 'live' ? 'rgba(239,68,68,0.2)' : 'rgba(34,211,165,0.15)'}; color:${env === 'live' ? '#ef4444' : 'var(--vela-accent, #22d3a5)'}; font-weight:700;">
-                ${brokerName} (${env.toUpperCase()})
+              <span style="font-size:11px; padding:2px 6px; border-radius:4px; background:${envRaw === 'live' ? 'rgba(239,68,68,0.2)' : 'rgba(34,211,165,0.15)'}; color:${envRaw === 'live' ? '#ef4444' : 'var(--vela-accent, #22d3a5)'}; font-weight:700;">
+                ${brokerName} (${env})
               </span>
             </h2>
-            <p style="margin:3px 0 0 0; font-size:12px; color:var(--vela-fg-muted, #8b98a5);">Manual order execution</p>
+            <p style="margin:3px 0 0 0; font-size:12px; color:var(--vela-fg-muted, #94a3b8);">Manual order execution</p>
           </div>
-          <button type="button" class="ct-btn-close btn-cancel" style="background:none; border:none; color:var(--vela-fg-muted, #8b98a5); font-size:18px; cursor:pointer;">✕</button>
+          <button type="button" class="ct-btn-close btn-cancel" aria-label="Close confirmation dialog" style="background:none; border:none; color:var(--vela-fg-muted, #94a3b8); font-size:18px; cursor:pointer;">✕</button>
         </header>
 
         <div style="margin:16px 0; display:flex; flex-direction:column; gap:10px;">
           <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 14px; background:${params.side === 'buy' ? 'rgba(8,153,129,0.12)' : 'rgba(242,54,69,0.12)'}; border:1px solid ${params.side === 'buy' ? 'rgba(8,153,129,0.35)' : 'rgba(242,54,69,0.35)'}; border-radius:6px;">
-            <span style="color:var(--vela-fg-muted, #8b98a5); font-size:13px; font-weight:600;">Action</span>
-            <strong style="color:${sideColor}; font-size:15px; font-weight:800;">${sideLabel} ${params.lots} Lots</strong>
+            <span style="color:var(--vela-fg-muted, #94a3b8); font-size:13px; font-weight:600;">Action</span>
+            <strong style="color:${sideColor}; font-size:15px; font-weight:800;">${sideLabel} ${escapeHtml(params.lots)} Lots</strong>
           </div>
           <div style="display:flex; justify-content:space-between; align-items:center; padding:4px 14px;">
-            <span style="color:var(--vela-fg-muted, #8b98a5); font-size:13px;">Instrument</span>
-            <strong style="color:var(--vela-fg-bright, #f8fafc); font-size:14px;">${params.symbol}</strong>
+            <span style="color:var(--vela-fg-muted, #94a3b8); font-size:13px;">Instrument</span>
+            <strong style="color:var(--vela-fg-bright, #f8fafc); font-size:14px;">${safeSymbol}</strong>
           </div>
           <div style="display:flex; justify-content:space-between; align-items:center; padding:4px 14px;">
-            <span style="color:var(--vela-fg-muted, #8b98a5); font-size:13px;">Estimated Fill Price</span>
+            <span style="color:var(--vela-fg-muted, #94a3b8); font-size:13px;">Estimated Fill Price</span>
             <strong style="color:var(--vela-accent, #22d3a5); font-size:14px;">${params.estPrice > 0 ? params.estPrice.toFixed(params.digits) : 'Market Price'}</strong>
           </div>
         </div>
@@ -536,23 +530,30 @@ export class QuickTradeWidget {
             Confirm ${sideLabel}
           </button>
         </footer>
-      </div>
     `;
 
-    modal.querySelector('.btn-cancel')?.addEventListener('click', () => modal.remove());
-    modal.querySelector('.ct-btn-close')?.addEventListener('click', () => modal.remove());
-    modal.querySelector('.btn-confirm')?.addEventListener('click', async () => {
-      const dontAsk = (modal.querySelector('.cb-dont-ask-again') as HTMLInputElement)?.checked;
+    modal.appendChild(card);
+    document.body.appendChild(modal);
+
+    const close = attachModalLifecycle({
+      id: 'omni-trade-confirm-modal',
+      overlay: modal,
+      dialog: card,
+      titleId: 'omni-qt-confirm-title',
+    });
+
+    card.querySelector('.btn-cancel')?.addEventListener('click', close);
+    card.querySelector('.ct-btn-close')?.addEventListener('click', close);
+    card.querySelector('.btn-confirm')?.addEventListener('click', async () => {
+      const dontAsk = (card.querySelector('.cb-dont-ask-again') as HTMLInputElement)?.checked;
       if (dontAsk) {
         this.prefs.instantExecution = true;
         savePrefs(this.prefs);
         this.syncWithWorkspace();
       }
-      modal.remove();
+      close();
       await this.executeOrder(params);
     });
-
-    document.body.appendChild(modal);
   }
 
   private async executeOrder(params: {
@@ -596,7 +597,7 @@ export class QuickTradeWidget {
           );
         }
       } else {
-        this.toast(`❌ Order rejected: ${res.message || 'Check broker log'}`);
+        this.toast(`❌ Order rejected: ${res.error || res.message || 'Check broker log'}`);
       }
     } catch (err: any) {
       console.error('[omni] Quick trade error:', err);
@@ -677,6 +678,9 @@ export class QuickTradeWidget {
   }
 
   public destroy(): void {
+    this.listenerAbort?.abort();
+    this.listenerAbort = null;
+    this.lastQuotes.clear();
     if ((window as any).__omniQuickTrade === this) {
       delete (window as any).__omniQuickTrade;
     }

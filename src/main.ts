@@ -14,27 +14,19 @@ import { VelaWorkspace } from '@luxalgo/vela/workspace';
 import { registerIcon, registerWidgetAction } from '@luxalgo/vela';
 
 import {
-  BUILTIN_THEMES,
-  getAllThemes,
   applyTheme,
   getSavedThemeId,
   getSavedThemePreset,
   registerAllThemes,
-  openThemeSettingsModal,
-  openCustomThemeModal,
-  deleteCustomTheme,
 } from './theme';
 
 import {
-  getSavedLayouts,
   saveLayout,
   loadLayout,
-  deleteLayout,
   addChartCell,
   closeCell,
   duplicateIndicator,
   applyCleanView,
-  toggleGridlines,
   applyOrderFlowQuadLayout,
   applyQuadThemePaletteLayout,
 } from './layoutManager';
@@ -43,10 +35,6 @@ import {
   renderColorLinkBadge,
   updateWorkspaceColorSync,
   refreshAllColorBadges,
-  getCellColorGroup,
-  setCellColorGroupDirect,
-  setCellColorGroup,
-  COLOR_GROUPS,
 } from './colorLink';
 import * as colorLink from './colorLink';
 
@@ -67,8 +55,6 @@ import './templateModal';
 
 import {
   addAlert,
-  getAlerts,
-  removeAlert,
   checkPriceAlerts,
   wireCellAlerts,
   openManageAlertsModal,
@@ -93,10 +79,13 @@ import { ChartPositionsOverlay, openTagAlignmentModal } from './ui/chartPosition
 import { TradingPanel } from './ui/tradingPanel';
 
 import { BrokerRegistry } from './brokers/registry';
-import type { BrokerAccount } from './brokers/types';
 import { openBrokerModal } from './ui/brokerModal';
 import * as api from './api';
 import { loadPrefs, savePrefs } from './config';
+import { escapeHtml } from './utils/html';
+import { readStringStorage, writeJsonStorage, writeStringStorage } from './utils/storage';
+import { normalizeSymbol } from './utils/symbol';
+import { normalizeTimeframeInput, parseTimeframeUnit } from './utils/timeframe';
 
 const PERSIST_KEY = 'omni-workspace';
 const DEFAULT_TIMEFRAME = '240';
@@ -108,6 +97,14 @@ let favBarInstance: FavoritesBarController | null = null;
 let brokerChip: HTMLButtonElement | null = null;
 let killSwitchBtn: HTMLButtonElement | null = null;
 let isKillSwitchActive = false;
+let sessionInitFailed = false;
+let priceLoopTimer: ReturnType<typeof setInterval> | null = null;
+let topbarRetryTimer: ReturnType<typeof setTimeout> | null = null;
+let tickCounterBound = false;
+let quickTfAbort: AbortController | null = null;
+let quickTfTimer: ReturnType<typeof setTimeout> | null = null;
+let workspaceEventsAbort: AbortController | null = null;
+const lastPriceByCell = new Map<string, number>();
 
 // ---- Sub-components -------------------------------------------------------
 
@@ -640,14 +637,15 @@ window.addEventListener('keydown', (e) => {
 // Observer to inject "Pine Script Editor" button into Vela Indicator Picker dialog
 const indDialogObserver = new MutationObserver((mutations) => {
   for (const m of mutations) {
-    for (const node of Array.from(m.addedNodes)) {
+    for (let i = 0; i < m.addedNodes.length; i++) {
+      const node = m.addedNodes[i];
       if (!(node instanceof HTMLElement)) continue;
-      // Skip high-frequency chart SVG elements and trade panel/overlay DOM elements
-      if (node.tagName === 'svg' || node.tagName === 'line' || node.tagName === 'rect' || node.tagName === 'path') continue;
-      if (node.classList?.contains('omni-chart-position-badge') || node.classList?.contains('omni-positions-lines-svg')) continue;
-      if (node.closest?.('.omni-trading-panel, .omni-chart-positions-overlay, .vela-statusline')) continue;
+      // Fast-path: skip high-frequency chart SVG and trade overlay nodes
+      if (node.tagName === 'svg' || node.tagName === 'SVG' || node.tagName === 'line' || node.tagName === 'rect' || node.tagName === 'path') continue;
+      if (node.classList.contains('omni-chart-position-badge') || node.classList.contains('omni-positions-lines-svg')) continue;
+      if (node.parentElement?.closest?.('.omni-trading-panel, .omni-chart-positions-overlay, .vela-statusline')) continue;
 
-      const dialog = node.matches?.('.vela-dialog, [class*="indicator"]') ? node : node.querySelector?.('.vela-dialog');
+      const dialog = node.matches('.vela-dialog, [class*="indicator"]') ? node : node.querySelector('.vela-dialog');
       if (dialog) {
         const titleEl = dialog.querySelector('.vela-dialog-title, [class*="title"]');
         if (titleEl && /indicator/i.test(titleEl.textContent || '')) {
@@ -816,7 +814,7 @@ export function autoSaveWorkspace(ws?: VelaWorkspace | null): void {
     if (activePersistKey && typeof (targetWs as any).getState === 'function') {
       const state = (targetWs as any).getState();
       if (state) {
-        localStorage.setItem(activePersistKey, JSON.stringify(state));
+        writeJsonStorage(activePersistKey, state);
       }
     }
 
@@ -867,7 +865,7 @@ export function showToast(message: string, durationMs = 3000): void {
 // ---- Risk Disclaimer Modal (First Run) ---------------------------------
 
 function checkRiskDisclaimer(): void {
-  const accepted = localStorage.getItem('omni-risk-disclaimer-accepted');
+  const accepted = readStringStorage('omni-risk-disclaimer-accepted', '');
   if (accepted === 'true') return;
 
   const modal = document.createElement('div');
@@ -899,7 +897,7 @@ function checkRiskDisclaimer(): void {
   `;
 
   modal.querySelector('.btn-accept-risk')?.addEventListener('click', () => {
-    localStorage.setItem('omni-risk-disclaimer-accepted', 'true');
+    writeStringStorage('omni-risk-disclaimer-accepted', 'true');
     modal.remove();
   });
 
@@ -917,9 +915,12 @@ async function mountApp(initialSymbol?: string, initialTf?: string): Promise<voi
   // Fetch CSRF session token and sync server-enforced safety state before mounting UI
   try {
     const session = await api.getSession();
+    sessionInitFailed = false;
     isKillSwitchActive = Boolean(session.killSwitchActive);
   } catch (err) {
+    sessionInitFailed = true;
     console.warn('[omni] Failed to fetch initial session token:', err);
+    showToast('⚠️ Local API session unavailable — trading safety controls cannot be verified.', 5000);
   }
 
   const registry = BrokerRegistry.getInstance();
@@ -938,7 +939,7 @@ async function mountApp(initialSymbol?: string, initialTf?: string): Promise<voi
   const dataProvider = activeAcc ? adapter.createDataProvider(activeAcc) : adapter.createDataProvider(null as any);
 
   // Check if this is a first-time user (no saved workspace state in localStorage)
-  const isFirstRun = !localStorage.getItem(PERSIST_KEY);
+  const isFirstRun = !readStringStorage(PERSIST_KEY, '');
 
   // Initialize Vela Workspace with MANDATORY attribution and Pine engine enabled
   workspace = new VelaWorkspace('#chart', {
@@ -1121,38 +1122,69 @@ function initWorkspaceFeatures(ws: VelaWorkspace): void {
     attachCellControls(ws);
   });
 
+  workspaceEventsAbort?.abort();
+  const wsAbort = new AbortController();
+  workspaceEventsAbort = wsAbort;
+
   // Global ESC key listener to exit full screen / maximized chart (TradingView ergonomics)
-  window.addEventListener('keydown', (e: KeyboardEvent) => {
-    if (e.key === 'Escape' || e.key === 'Esc') {
-      if ((ws as any).maximizedId != null) {
-        (ws as any).maximizeCell(null);
-        showToast('Restored multi-chart layout');
-        e.preventDefault();
+  window.addEventListener(
+    'keydown',
+    (e: KeyboardEvent) => {
+      if (e.key === 'Escape' || e.key === 'Esc') {
+        if ((ws as any).maximizedId != null) {
+          (ws as any).maximizeCell(null);
+          showToast('Restored multi-chart layout');
+          e.preventDefault();
+        }
       }
-    }
-  });
+    },
+    { signal: wsAbort.signal },
+  );
 
   ws.on('state:changed', () => debouncedAutoSaveWorkspace(ws));
-  window.addEventListener('beforeunload', () => autoSaveWorkspace(ws));
-  window.addEventListener('pagehide', () => autoSaveWorkspace(ws));
-  window.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') autoSaveWorkspace(ws);
-  });
-
-  window.addEventListener('vela:price-tick', (e: any) => {
-    const detail = e.detail;
-    if (!detail?.price) return;
-    if (workspace) {
-      checkPriceAlerts(detail.symbol, Number(detail.price), (msg) => showToast(msg), workspace);
+  window.addEventListener('beforeunload', () => {
+    autoSaveWorkspace(ws);
+    if (priceLoopTimer !== null) {
+      clearInterval(priceLoopTimer);
+      priceLoopTimer = null;
     }
-    watchlist.updatePrice(detail.symbol, Number(detail.price));
-  });
+    if (topbarRetryTimer !== null) {
+      clearTimeout(topbarRetryTimer);
+      topbarRetryTimer = null;
+    }
+    indDialogObserver.disconnect();
+  }, { signal: wsAbort.signal });
+  window.addEventListener('pagehide', () => autoSaveWorkspace(ws), { signal: wsAbort.signal });
+  window.addEventListener(
+    'visibilitychange',
+    () => {
+      if (document.visibilityState === 'hidden') autoSaveWorkspace(ws);
+    },
+    { signal: wsAbort.signal },
+  );
+
+  const onPriceTick = (e: Event) => {
+    const detail = (e as CustomEvent).detail;
+    if (!detail?.price) return;
+    const numPrice = Number(detail.price);
+    if (!Number.isFinite(numPrice) || numPrice <= 0) return;
+    if (e.type === 'vela:price-tick' && workspace) {
+      checkPriceAlerts(detail.symbol, numPrice, (msg) => showToast(msg), workspace);
+    }
+    watchlist.updatePrice(detail.symbol, numPrice, detail.changePercent);
+  };
+  window.addEventListener('vela:price-tick', onPriceTick, { signal: wsAbort.signal });
+  window.addEventListener('omni:price-tick', onPriceTick, { signal: wsAbort.signal });
 
   updateTopbarAlertBadge();
   initAlertsWorkspaceWiring(ws);
 
   // Continuous real-time price tick synchronization loop (paused when tab is hidden)
-  setInterval(() => {
+  if (priceLoopTimer !== null) {
+    clearInterval(priceLoopTimer);
+    priceLoopTimer = null;
+  }
+  priceLoopTimer = setInterval(() => {
     if (!workspace || document.visibilityState === 'hidden') return;
     const adapter = BrokerRegistry.getInstance().getActiveAdapter();
     workspace.cells().forEach((cell) => {
@@ -1173,7 +1205,11 @@ function initWorkspaceFeatures(ws: VelaWorkspace): void {
         curPrice = Number((cell as any)._lastCrossPrice);
       }
 
-      if (curPrice && !isNaN(curPrice) && curPrice > 0) {
+      if (curPrice && Number.isFinite(curPrice) && curPrice > 0) {
+        const cellKey = `${cell.id}:${normalizeSymbol(sym)}`;
+        if (lastPriceByCell.get(cellKey) === curPrice) return;
+        lastPriceByCell.set(cellKey, curPrice);
+
         const spread = curPrice * 0.00015;
         const bid = curPrice - spread / 2;
         const ask = curPrice + spread / 2;
@@ -1225,18 +1261,21 @@ function mountTickCounter(topbarRight: HTMLElement): void {
     `;
     tickCounterChip.innerHTML = `<span>⚡</span><span class="omni-tick-text">0 / 100 Ticks</span>`;
 
-    window.addEventListener('omni:tick-progress', (e: any) => {
-      const detail = e.detail;
-      if (!detail || !tickCounterChip) return;
-      const tf = (window as any).workspace?.active?.timeframe || '';
-      if (tf.toUpperCase().endsWith('T')) {
-        tickCounterChip.style.display = 'inline-flex';
-        const txt = tickCounterChip.querySelector('.omni-tick-text');
-        if (txt) txt.textContent = `${detail.current} / ${detail.target} Ticks`;
-      } else {
-        tickCounterChip.style.display = 'none';
-      }
-    });
+    if (!tickCounterBound) {
+      tickCounterBound = true;
+      window.addEventListener('omni:tick-progress', (e: any) => {
+        const detail = e.detail;
+        if (!detail || !tickCounterChip) return;
+        const tf = (window as any).workspace?.active?.timeframe || '';
+        if (tf.toUpperCase().endsWith('T')) {
+          tickCounterChip.style.display = 'inline-flex';
+          const txt = tickCounterChip.querySelector('.omni-tick-text');
+          if (txt) txt.textContent = `${detail.current} / ${detail.target} Ticks`;
+        } else {
+          tickCounterChip.style.display = 'none';
+        }
+      });
+    }
   }
   if (tickCounterChip.parentElement !== topbarRight) {
     topbarRight.prepend(tickCounterChip);
@@ -1244,7 +1283,12 @@ function mountTickCounter(topbarRight: HTMLElement): void {
 }
 
 function mountTopbarControls(retries = 20): void {
-  setTimeout(() => {
+  if (topbarRetryTimer !== null) {
+    clearTimeout(topbarRetryTimer);
+    topbarRetryTimer = null;
+  }
+  topbarRetryTimer = setTimeout(() => {
+    topbarRetryTimer = null;
     const topbarRight = document.querySelector('.vela-topbar-right');
     if (!topbarRight) {
       if (retries > 0) mountTopbarControls(retries - 1);
@@ -1262,6 +1306,7 @@ function mountTopbarControls(retries = 20): void {
         try {
           const next = !isKillSwitchActive;
           const res = await api.toggleKillSwitch(next);
+          sessionInitFailed = false;
           isKillSwitchActive = res.killSwitchActive;
           updateKillSwitchUI();
           showToast(isKillSwitchActive ? '🛑 Trading Kill Switch ACTIVATED' : '✅ Trading Kill Switch Deactivated');
@@ -1289,6 +1334,21 @@ function mountTopbarControls(retries = 20): void {
               default: () => dp,
               [adapter.id]: () => dp,
             };
+            lastPriceByCell.clear();
+            workspace.cells().forEach((cell) => {
+              try {
+                if (typeof (cell as any).setProvider === 'function') {
+                  (cell as any).setProvider(dp);
+                } else if (typeof (cell.chart as any)?.setProvider === 'function') {
+                  (cell.chart as any).setProvider(dp);
+                }
+                if (cell.symbol) {
+                  cell.setSymbol(cell.symbol);
+                }
+              } catch {
+                /* ignore */
+              }
+            });
           }
         });
       });
@@ -1341,6 +1401,12 @@ function updateKillSwitchUI(): void {
       <span style="color:#f87171; font-weight:600;">Kill Switch Active</span>
     `;
     killSwitchBtn.title = 'Trading is HALTED by Kill Switch. Click to resume trading.';
+  } else if (sessionInitFailed) {
+    killSwitchBtn.innerHTML = `
+      <span style="width:6px; height:6px; border-radius:50%; background:#f59e0b; display:inline-block; flex:none;"></span>
+      <span style="color:#fbbf24; font-weight:600;">Session Offline</span>
+    `;
+    killSwitchBtn.title = 'Local API session could not be verified. Check server status and refresh.';
   } else {
     killSwitchBtn.innerHTML = `
       <span style="width:6px; height:6px; border-radius:50%; background:#10b981; display:inline-block; flex:none;"></span>
@@ -1397,20 +1463,8 @@ function updateBrokerChipUI(): void {
     <span class="ct-chip-dot" style="background:${envColor}; width:6px; height:6px; border-radius:50%; display:inline-block; flex:none;"></span>
     <span style="color:var(--vela-fg, #d1d4dc); font-weight:550;">${escapeHtml(brokerName)}</span>
     <span style="color:var(--vela-fg-muted, #868a96); font-weight:400;">${escapeHtml(accNum)}</span>
-    <span class="ct-chip-env" style="background:rgba(255,255,255,0.06); color:var(--vela-fg-muted, #868a96); font-size:9.5px; font-weight:600; padding:1px 4px; border-radius:3px; letter-spacing:0.03em;">${env.toUpperCase()}</span>
+    <span class="ct-chip-env" style="background:rgba(255,255,255,0.06); color:var(--vela-fg-muted, #868a96); font-size:9.5px; font-weight:600; padding:1px 4px; border-radius:3px; letter-spacing:0.03em;">${escapeHtml(env.toUpperCase())}</span>
   `;
-}
-
-function escapeHtml(t: string): string {
-  return String(t ?? '').replace(/[&<>"']/g, (c) => {
-    switch (c) {
-      case '&': return '&amp;';
-      case '<': return '&lt;';
-      case '>': return '&gt;';
-      case '"': return '&quot;';
-      default: return '&#39;';
-    }
-  });
 }
 
 // ---- Standard Keyboard Shortcuts & Quick Timeframe Switcher --------------
@@ -1425,21 +1479,7 @@ const TIMEFRAMES_STEP = [
 ];
 
 function normalizeTf(tf: string): string {
-  const upper = String(tf || '').trim().toUpperCase();
-  if (upper.endsWith('T') || upper.endsWith('R') || upper.endsWith('V')) return upper;
-  if (upper.endsWith('S')) return upper;
-  const map: Record<string, string> = {
-    '1m': '1', '2m': '2', '3m': '3', '4m': '4', '5m': '5', '10m': '10', '12m': '12',
-    '15m': '15', '30m': '30', '45m': '45', '1h': '60', '2h': '120', '3h': '180', '4h': '240',
-    '6h': '360', '8h': '480', '12h': '720',
-    '1d': '1440', '1D': '1440', 'D': '1440',
-    '2d': '2880', '2D': '2880', '3d': '4320', '3D': '4320',
-    '1w': '10080', '1W': '10080', 'W': '10080',
-    '1M': '43200', '1mo': '43200', 'M': '43200',
-    '3M': '129600', '3mo': '129600',
-    '12M': '518400', '1y': '518400', '1Y': '518400', 'Y': '518400',
-  };
-  return map[tf] || map[upper] || tf;
+  return normalizeTimeframeInput(tf);
 }
 
 function formatTfDisplay(tf: string): string {
@@ -1457,37 +1497,55 @@ function formatTfDisplay(tf: string): string {
 }
 
 function showQuickTimeframeSwitcher(initialChar: string): void {
-  const existing = document.getElementById('tv-quick-tf-modal');
-  existing?.remove();
+  if (quickTfTimer !== null) {
+    clearTimeout(quickTfTimer);
+    quickTfTimer = null;
+  }
+  quickTfAbort?.abort();
+  document.getElementById('tv-quick-tf-modal')?.remove();
+
+  const ac = new AbortController();
+  quickTfAbort = ac;
 
   const modal = document.createElement('div');
   modal.id = 'tv-quick-tf-modal';
   modal.className = 'tv-quick-tf-modal';
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-label', 'Change Interval');
   modal.innerHTML = `
     <div class="tv-quick-tf-title">Change Interval</div>
-    <input type="text" class="tv-quick-tf-input" value="${initialChar}" maxlength="6" autofocus />
-    <div class="tv-quick-tf-hint">Press Enter to change interval (1, 5, 15, 60, 240, D, W, M)</div>
+    <input type="text" class="tv-quick-tf-input" aria-label="Timeframe interval" maxlength="8" />
+    <div class="tv-quick-tf-hint">Enter timeframe (e.g. 1m, 1M, 15S, 100T, 10R, 60, 240, D, W)</div>
   `;
 
   document.body.appendChild(modal);
 
   const input = modal.querySelector('.tv-quick-tf-input') as HTMLInputElement;
+  input.value = initialChar;
   input.focus();
   input.setSelectionRange(input.value.length, input.value.length);
 
-  const close = () => modal.remove();
+  const close = () => {
+    if (quickTfTimer !== null) {
+      clearTimeout(quickTfTimer);
+      quickTfTimer = null;
+    }
+    ac.abort();
+    if (quickTfAbort === ac) quickTfAbort = null;
+    modal.remove();
+  };
 
   input.addEventListener('keydown', (e) => {
     e.stopPropagation();
     if (e.key === 'Escape') {
       close();
     } else if (e.key === 'Enter') {
-      const val = input.value.trim().toUpperCase();
-      if (!val) {
+      const rawVal = input.value.trim();
+      if (!rawVal) {
         close();
         return;
       }
-      const tf = normalizeTf(val);
+      const tf = normalizeTf(rawVal);
       if (workspace && workspace.active) {
         try {
           workspace.active.setTimeframe(tf);
@@ -1500,14 +1558,14 @@ function showQuickTimeframeSwitcher(initialChar: string): void {
     }
   });
 
-  const onDocClick = (e: MouseEvent) => {
+  const onDocClick = (e: Event) => {
     if (!modal.contains(e.target as Node)) {
       close();
-      document.removeEventListener('pointerdown', onDocClick);
     }
   };
-  setTimeout(() => {
-    document.addEventListener('pointerdown', onDocClick);
+  quickTfTimer = setTimeout(() => {
+    quickTfTimer = null;
+    document.addEventListener('pointerdown', onDocClick, { signal: ac.signal });
   }, 50);
 }
 
@@ -1575,7 +1633,7 @@ document.addEventListener('keydown', (event) => {
   // ArrowUp / ArrowDown timeframe stepping (only when not interacting with open menus/modals)
   if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
     const isMenuOrModalOpen = !!document.querySelector(
-      '[role="menu"], [data-scope="menu"], [data-part="content"], [data-part="positioner"], .vela-dropdown-menu, .vela-widget-tf-menu, .vela-popover, .omni-modal, .ct-modal, .ct-overlay, dialog[open], #tv-quick-tf-modal, #omni-broker-modal, #omni-about-modal, #omni-update-modal, #omni-custom-tf-modal'
+      '[role="menu"], [data-scope="menu"], [data-part="content"], [data-part="positioner"], .vela-dropdown-menu, .vela-widget-tf-menu, .vela-popover, .omni-modal, .ct-modal, .ct-overlay, dialog[open], #tv-quick-tf-modal, #omni-broker-modal, #omni-about-modal, #omni-update-modal, #omni-custom-tf-modal, .vela-pine-editor-overlay, .omni-color-popover, .vw-context-menu, .vela-replay-speed-menu'
     );
     if (isMenuOrModalOpen) {
       return;
@@ -1583,21 +1641,22 @@ document.addEventListener('keydown', (event) => {
 
     if (workspace && workspace.active) {
       const current = normalizeTf(workspace.active.timeframe || DEFAULT_TIMEFRAME);
-      let idx = TIMEFRAMES_STEP.indexOf(current);
+      const curParsed = parseTimeframeUnit(current);
+      const bucket = TIMEFRAMES_STEP.filter((t) => parseTimeframeUnit(t).unit === curParsed.unit);
+      let idx = bucket.indexOf(current);
       if (idx === -1) {
-        const curNum = parseInt(current, 10) || 240;
-        idx = TIMEFRAMES_STEP.findIndex((t) => parseInt(t, 10) >= curNum);
-        if (idx === -1) idx = 9;
+        idx = bucket.findIndex((t) => parseTimeframeUnit(t).value >= curParsed.value);
+        if (idx === -1) idx = Math.max(0, bucket.length - 1);
       }
 
-      if (event.key === 'ArrowUp' && idx < TIMEFRAMES_STEP.length - 1) {
+      if (event.key === 'ArrowUp' && idx < bucket.length - 1) {
         event.preventDefault();
-        const next = TIMEFRAMES_STEP[idx + 1];
+        const next = bucket[idx + 1];
         workspace.active.setTimeframe(next);
         showToast(`Timeframe: ${formatTfDisplay(next)}`);
       } else if (event.key === 'ArrowDown' && idx > 0) {
         event.preventDefault();
-        const prev = TIMEFRAMES_STEP[idx - 1];
+        const prev = bucket[idx - 1];
         workspace.active.setTimeframe(prev);
         showToast(`Timeframe: ${formatTfDisplay(prev)}`);
       }
@@ -1608,7 +1667,7 @@ document.addEventListener('keydown', (event) => {
   // Direct numeric / letter timeframe switcher (TradingView style)
   if (!event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
     const isMenuOrModalOpen = !!document.querySelector(
-      '[role="menu"], [data-scope="menu"], [data-part="content"], [data-part="positioner"], .vela-dropdown-menu, .vela-widget-tf-menu, .vela-popover, .omni-modal, .ct-modal, .ct-overlay, dialog[open], #tv-quick-tf-modal, #omni-broker-modal, #omni-about-modal, #omni-update-modal, #omni-custom-tf-modal'
+      '[role="menu"], [data-scope="menu"], [data-part="content"], [data-part="positioner"], .vela-dropdown-menu, .vela-widget-tf-menu, .vela-popover, .omni-modal, .ct-modal, .ct-overlay, dialog[open], #tv-quick-tf-modal, #omni-broker-modal, #omni-about-modal, #omni-update-modal, #omni-custom-tf-modal, .vela-pine-editor-overlay, .omni-color-popover, .vw-context-menu, .vela-replay-speed-menu'
     );
     if (!isMenuOrModalOpen) {
       if (

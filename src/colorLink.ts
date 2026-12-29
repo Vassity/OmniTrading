@@ -18,28 +18,41 @@ export const COLOR_GROUPS: ColorGroup[] = [
   { id: 'yellow', name: 'Yellow Group', label: 'Yellow (Group 6)', hex: '#ca8a04', borderHex: '#eab308' },
 ];
 
+import { readJsonStorage, writeJsonStorage, isPlainObject } from './utils/storage';
+
 const STORAGE_KEY = 'vela-cell-color-links';
+let cachedColorLinks: Record<string, string> | null = null;
+let activePopoverCleanup: (() => void) | null = null;
 
 function loadStoredColorLinks(): Record<string, string> {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? JSON.parse(raw) : {};
-  } catch {
-    return {};
+  if (cachedColorLinks) return cachedColorLinks;
+  const raw = readJsonStorage<Record<string, unknown>>(
+    STORAGE_KEY,
+    {},
+    (val): val is Record<string, unknown> => isPlainObject(val),
+  );
+  const clean: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === 'string') clean[k] = v;
   }
+  cachedColorLinks = clean;
+  return cachedColorLinks;
 }
 
 function saveStoredColorLinks(map: Record<string, string>): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(map));
-  } catch {
-    /* ignore */
-  }
+  cachedColorLinks = map;
+  writeJsonStorage(STORAGE_KEY, map);
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key === STORAGE_KEY) cachedColorLinks = null;
+  });
 }
 
 export function getCellColorGroup(cellId: string): string {
   const map = loadStoredColorLinks();
-  return map[cellId] || 'none';
+  return Object.hasOwn(map, cellId) ? map[cellId] : 'none';
 }
 
 export function setCellColorGroupDirect(cellId: string, groupId: string): void {
@@ -238,12 +251,14 @@ export function openColorPickerPopover(
   workspace: VelaWorkspace,
   onToast?: (msg: string) => void,
 ): void {
-  // Remove any existing popover
-  document.querySelectorAll('.omni-color-popover').forEach((el) => el.remove());
+  // Always run previous cleanup so timers/listeners never leak when replacing
+  activePopoverCleanup?.();
 
   const currentGroup = getCellColorGroup(cellId);
   const popover = document.createElement('div');
   popover.className = 'omni-color-popover';
+  popover.setAttribute('role', 'menu');
+  popover.setAttribute('aria-label', 'Color link group');
 
   const rect = anchorEl.getBoundingClientRect();
   popover.style.top = `${rect.bottom + 4}px`;
@@ -253,29 +268,35 @@ export function openColorPickerPopover(
     <div class="omni-color-popover-title">Color Link Group</div>
     <div class="omni-color-popover-list">
       ${COLOR_GROUPS.map((g) => `
-        <div class="omni-color-item ${g.id === currentGroup ? 'active' : ''}" data-group-id="${g.id}">
+        <button type="button" role="menuitemradio" aria-checked="${g.id === currentGroup ? 'true' : 'false'}" class="omni-color-item ${g.id === currentGroup ? 'active' : ''}" data-group-id="${g.id}" style="width:100%;background:transparent;border:none;text-align:left;font:inherit;">
           <span class="omni-color-swatch" style="background: ${g.hex};"></span>
           <span class="omni-color-label">${g.label}</span>
           ${g.id === currentGroup ? '<span class="omni-color-check">✓</span>' : ''}
-        </div>
+        </button>
       `).join('')}
     </div>
   `;
 
-  const cleanupPopover = () => {
-    document.removeEventListener('pointerdown', onDocClick);
-    window.removeEventListener('keydown', onKeyDown);
-    popover.remove();
-  };
+  let attachTimer: ReturnType<typeof setTimeout> | null = null;
+  const ac = new AbortController();
 
-  const onDocClick = (e: MouseEvent) => {
+  const cleanupPopover = () => {
+    if (attachTimer !== null) {
+      clearTimeout(attachTimer);
+      attachTimer = null;
+    }
+    ac.abort();
+    popover.remove();
+    if (activePopoverCleanup === cleanupPopover) {
+      activePopoverCleanup = null;
+    }
+  };
+  activePopoverCleanup = cleanupPopover;
+
+  const onDocClick = (e: Event) => {
     if (!popover.contains(e.target as Node) && !anchorEl.contains(e.target as Node)) {
       cleanupPopover();
     }
-  };
-
-  const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') cleanupPopover();
   };
 
   popover.querySelectorAll('.omni-color-item').forEach((item) => {
@@ -290,9 +311,16 @@ export function openColorPickerPopover(
   });
 
   document.body.appendChild(popover);
-  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener(
+    'keydown',
+    (e) => {
+      if (e.key === 'Escape') cleanupPopover();
+    },
+    { signal: ac.signal },
+  );
 
-  setTimeout(() => {
-    document.addEventListener('pointerdown', onDocClick);
+  attachTimer = setTimeout(() => {
+    attachTimer = null;
+    document.addEventListener('pointerdown', onDocClick, { signal: ac.signal });
   }, 50);
 }

@@ -9,6 +9,8 @@
  */
 
 import type { VelaWorkspace } from '@luxalgo/vela/workspace';
+import { symbolsMatch, inferPipSize, inferPriceDigits } from './utils/symbol';
+import { resolveChartRenderer } from './utils/velaRenderer';
 
 interface PriceTickDetail {
   symbolId?: number;
@@ -34,8 +36,15 @@ export class SpreadVisualizer {
   private askLabel: HTMLElement | null = null;
   private spreadLabel: HTMLElement | null = null;
   private unsubs: Array<() => void> = [];
+  private cellUnsubs: Array<() => void> = [];
+  private unhookRenderer: (() => void) | null = null;
   private rafId: number | null = null;
-  private isFetchingQuote: boolean = false;
+  private mountRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private mountRetries = 0;
+  private quoteAbort: AbortController | null = null;
+  private quoteFetchSymbol = '';
+  private quoteFailedUntil = new Map<string, number>();
+  private lastRenderSig = '';
 
   private renderThrottled = () => {
     if (this.rafId !== null) return;
@@ -60,9 +69,11 @@ export class SpreadVisualizer {
   }
 
   private initChip(): void {
-    const pill = document.createElement('div');
+    const pill = document.createElement('button');
+    pill.type = 'button';
     pill.className = 'vela-topbar-spread-chip';
     pill.title = 'Click to toggle Bid/Ask Spread Lines on chart';
+    pill.setAttribute('aria-pressed', String(this.enabled));
 
     pill.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -76,8 +87,13 @@ export class SpreadVisualizer {
 
   public mountToTopbar(): void {
     if (!this.pill) return;
+    if (this.mountRetryTimer !== null) {
+      clearTimeout(this.mountRetryTimer);
+      this.mountRetryTimer = null;
+    }
     const topbarRight = document.querySelector('.vela-topbar-right');
     if (topbarRight) {
+      this.mountRetries = 0;
       if (this.pill.parentElement !== topbarRight) {
         const ctChip = topbarRight.querySelector('.ct-chip');
         if (ctChip) {
@@ -86,24 +102,24 @@ export class SpreadVisualizer {
           topbarRight.appendChild(this.pill);
         }
       }
-    } else {
-      setTimeout(() => this.mountToTopbar(), 150);
+    } else if (this.mountRetries < 40) {
+      this.mountRetries++;
+      this.mountRetryTimer = setTimeout(() => {
+        this.mountRetryTimer = null;
+        this.mountToTopbar();
+      }, 150);
     }
   }
 
   private bindEvents(): void {
-    // Listen for price ticks
-    const onTick = (e: any) => {
-      const detail: PriceTickDetail = e.detail;
+    const onTick = (e: Event) => {
+      const detail: PriceTickDetail = (e as CustomEvent).detail;
       if (!detail) return;
       const ws = this.getWorkspace();
       const cell = ws?.active || this.activeCell;
       if (!cell?.symbol) return;
 
-      const cellSym = String(cell.symbol).toUpperCase().replace(/[\/\s_-]/g, '');
-      const tickSym = String(detail.symbol).toUpperCase().replace(/[\/\s_-]/g, '');
-
-      if (cellSym === tickSym || cellSym.includes(tickSym) || tickSym.includes(cellSym)) {
+      if (symbolsMatch(cell.symbol, detail.symbol)) {
         this.lastTick = detail;
         this.updateChip();
         if (this.enabled) {
@@ -150,37 +166,47 @@ export class SpreadVisualizer {
 
     this.teardownOverlay();
     this.activeCell = cell;
+    this.lastTick = null;
+    this.lastRenderSig = '';
 
-    // Listen for cell viewport change to keep spread lines aligned with price axis
+    const onVp = () => {
+      if (this.enabled) this.render();
+    };
+    const onMarket = () => {
+      this.lastTick = null;
+      this.lastRenderSig = '';
+      if (cell.symbol) void this.fetchInitialQuote(cell.symbol);
+    };
     try {
-      cell.chart?.on?.('viewport:changed', () => {
-        if (this.enabled) this.render();
-      });
-      cell.chart?.on?.('pane:changed', () => {
-        if (this.enabled) this.render();
-      });
-      cell.chart?.on?.('market:changed', () => {
-        if (cell.symbol) this.fetchInitialQuote(cell.symbol);
+      cell.chart?.on?.('viewport:changed', onVp);
+      cell.chart?.on?.('pane:changed', onVp);
+      cell.chart?.on?.('market:changed', onMarket);
+      this.cellUnsubs.push(() => {
+        try {
+          cell.chart?.off?.('viewport:changed', onVp);
+          cell.chart?.off?.('pane:changed', onVp);
+          cell.chart?.off?.('market:changed', onMarket);
+        } catch {
+          /* ignore */
+        }
       });
     } catch {
       /* ignore */
     }
 
-    this.hookRenderer(cell);
+    this.unhookRenderer = this.hookRenderer(cell);
     this.ensureOverlay();
     if (cell.symbol) {
-      this.fetchInitialQuote(cell.symbol);
+      void this.fetchInitialQuote(cell.symbol);
     }
     if (this.enabled) {
       this.render();
     }
   }
 
-  private hookRenderer(cell: any): void {
-    const chart = cell?.chart;
-    if (!chart) return;
-    const renderer = (chart as any).rendererPort ?? (chart as any).orchestrator?.renderer ?? (chart as any).renderer;
-    if (!renderer || (renderer as any)._omniSpreadHooked) return;
+  private hookRenderer(cell: any): (() => void) | null {
+    const renderer = resolveChartRenderer(cell);
+    if (!renderer || (renderer as any)._omniSpreadHooked) return null;
     (renderer as any)._omniSpreadHooked = true;
 
     const origRenderFrame = renderer.renderFrame;
@@ -200,47 +226,71 @@ export class SpreadVisualizer {
         return out;
       };
     }
+
+    return () => {
+      if (typeof origRenderFrame === 'function') renderer.renderFrame = origRenderFrame;
+      if (typeof origAnimTick === 'function') renderer.animTick = origAnimTick;
+      delete (renderer as any)._omniSpreadHooked;
+    };
   }
 
   private async fetchInitialQuote(symbol: string): Promise<void> {
-    if (this.isFetchingQuote) return;
-    this.isFetchingQuote = true;
+    if (!symbol) return;
+    if (this.quoteFetchSymbol === symbol && this.quoteAbort) return;
+    const failedUntil = this.quoteFailedUntil.get(symbol) || 0;
+    if (Date.now() < failedUntil) return;
+
+    this.quoteAbort?.abort();
+    const ac = new AbortController();
+    this.quoteAbort = ac;
+    this.quoteFetchSymbol = symbol;
 
     try {
-      const res = await fetch(`/api/market/quote?symbol=${encodeURIComponent(symbol)}`);
+      const res = await fetch(`/api/market/quote?symbol=${encodeURIComponent(symbol)}`, {
+        signal: ac.signal,
+        cache: 'no-store',
+      });
+      if (this.quoteAbort !== ac) return;
       if (res.ok) {
         const q = await res.json();
+        if (this.quoteAbort !== ac) return;
         const bid = Number(q.bid);
         const ask = Number(q.ask);
         const price = Number(q.price);
-        if (bid > 0 && ask > 0) {
+        if (Number.isFinite(bid) && Number.isFinite(ask) && bid > 0 && ask > 0) {
           this.lastTick = { symbol, bid, ask, price: price || (bid + ask) / 2 };
           this.updateChip();
           if (this.enabled) this.render();
-          this.isFetchingQuote = false;
+          this.quoteAbort = null;
           return;
         }
       }
-    } catch {
-      /* ignore */
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return;
     }
+
+    if (this.quoteAbort !== ac) return;
+    this.quoteAbort = null;
 
     // Fallback: estimate bid/ask from latest candle close if available
     const readout = this.activeCell?.chart?.dataWindowReadout?.();
     const close = Number(readout?.ohlc?.close ?? (this.activeCell as any)?._lastCrossPrice ?? 0);
-    if (close > 0) {
-      const pip = close > 1000 ? 1 : close > 50 ? 0.01 : 0.0001;
+    if (Number.isFinite(close) && close > 0) {
+      const pip = inferPipSize(symbol, close);
+      const digits = inferPriceDigits(symbol, close);
       const spread = pip * 1.5;
       this.lastTick = {
         symbol,
-        bid: Number((close - spread / 2).toFixed(5)),
-        ask: Number((close + spread / 2).toFixed(5)),
+        bid: Number((close - spread / 2).toFixed(digits)),
+        ask: Number((close + spread / 2).toFixed(digits)),
         price: close,
       };
       this.updateChip();
       if (this.enabled) this.render();
+    } else {
+      // Back off 10s before retrying so render loops never hammer /api/market/quote
+      this.quoteFailedUntil.set(symbol, Date.now() + 10_000);
     }
-    this.isFetchingQuote = false;
   }
 
   public isVisible(): boolean {
@@ -283,6 +333,7 @@ export class SpreadVisualizer {
 
   private updateChip(): void {
     if (!this.pill) return;
+    this.pill.setAttribute('aria-pressed', String(this.enabled));
     if (!this.enabled) {
       this.pill.innerHTML = `
         <span class="vela-spread-dot" style="background:#64748b;"></span>
@@ -302,7 +353,7 @@ export class SpreadVisualizer {
     const bid = this.lastTick.bid;
     const ask = this.lastTick.ask;
     const spreadVal = Math.max(0, ask - bid);
-    const pipSize = spreadVal > 1 ? 1 : (bid > 50 ? 0.01 : 0.0001);
+    const pipSize = inferPipSize(this.lastTick.symbol, bid);
     const spreadPips = (spreadVal / pipSize).toFixed(1);
 
     this.pill.innerHTML = `
@@ -526,9 +577,13 @@ export class SpreadVisualizer {
 
     const w = res.chartWidth;
     const spreadVal = Math.max(0, ask - bid);
-    const pipSize = spreadVal > 1 ? 1 : (bid > 50 ? 0.01 : 0.0001);
+    const pipSize = inferPipSize(this.lastTick.symbol, bid);
     const spreadPips = (spreadVal / pipSize).toFixed(1);
-    const digits = pipSize === 0.0001 ? 5 : (pipSize === 0.01 ? 3 : 2);
+    const digits = inferPriceDigits(this.lastTick.symbol, bid);
+
+    const sig = `${w}|${yBid.toFixed(1)}|${yAsk.toFixed(1)}|${digits}`;
+    if (sig === this.lastRenderSig) return;
+    this.lastRenderSig = sig;
 
     this.ensureOverlay();
 
@@ -567,10 +622,9 @@ export class SpreadVisualizer {
 
       if (this.spreadLabel) {
         const midY = (yAsk + yBid) / 2;
-        this.spreadLabel.textContent = `Spread ${spreadPips} pips`;
-        this.spreadLabel.style.top = `${midY}px`;
-        // Keep hidden: user requested just the 2 lines, no spread text/pips badge
         this.spreadLabel.style.display = 'none';
+        void midY;
+        void `Spread ${spreadPips} pips`;
       }
     }
   }
@@ -585,6 +639,12 @@ export class SpreadVisualizer {
   }
 
   private teardownOverlay(): void {
+    this.unhookRenderer?.();
+    this.unhookRenderer = null;
+    for (const u of this.cellUnsubs) u();
+    this.cellUnsubs = [];
+    this.quoteAbort?.abort();
+    this.quoteAbort = null;
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
@@ -600,11 +660,13 @@ export class SpreadVisualizer {
     this.bidLabel = null;
     this.spreadLabel?.remove();
     this.spreadLabel = null;
-    this.spreadLabel?.remove();
-    this.spreadLabel = null;
   }
 
   public destroy(): void {
+    if (this.mountRetryTimer !== null) {
+      clearTimeout(this.mountRetryTimer);
+      this.mountRetryTimer = null;
+    }
     this.unsubs.forEach((u) => u());
     this.unsubs = [];
     this.pill?.remove();

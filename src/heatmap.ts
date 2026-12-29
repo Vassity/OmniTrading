@@ -15,8 +15,9 @@
 import {
   registerRendererLayer,
   registerIcon,
-  registerWidgetAction,
 } from '@luxalgo/vela';
+import { estimateTickSize } from './utils/symbol';
+import { readJsonStorage, writeJsonStorage, isPlainObject } from './utils/storage';
 
 export interface HeatmapSettings {
   enabled: boolean;
@@ -37,22 +38,33 @@ export const DEFAULT_HEATMAP_SETTINGS: HeatmapSettings = {
 };
 
 const HEATMAP_SETTINGS_KEY = 'omni-liquidity-heatmap-settings';
+let cachedHeatmapSettings: HeatmapSettings | null = null;
 
 export function getHeatmapSettings(): HeatmapSettings {
-  try {
-    const raw = localStorage.getItem(HEATMAP_SETTINGS_KEY);
-    if (raw) return { ...DEFAULT_HEATMAP_SETTINGS, ...JSON.parse(raw) };
-  } catch {}
-  return { ...DEFAULT_HEATMAP_SETTINGS };
+  if (cachedHeatmapSettings) return cachedHeatmapSettings;
+  const saved = readJsonStorage<Partial<HeatmapSettings>>(
+    HEATMAP_SETTINGS_KEY,
+    {},
+    (val): val is Partial<HeatmapSettings> => isPlainObject(val),
+  );
+  cachedHeatmapSettings = { ...DEFAULT_HEATMAP_SETTINGS, ...saved };
+  return cachedHeatmapSettings;
 }
 
 export function saveHeatmapSettings(settings: Partial<HeatmapSettings>): HeatmapSettings {
   const updated = { ...getHeatmapSettings(), ...settings };
-  try {
-    localStorage.setItem(HEATMAP_SETTINGS_KEY, JSON.stringify(updated));
-  } catch {}
-  window.dispatchEvent(new CustomEvent('omni:heatmap-settings-changed', { detail: updated }));
+  cachedHeatmapSettings = updated;
+  writeJsonStorage(HEATMAP_SETTINGS_KEY, updated);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('omni:heatmap-settings-changed', { detail: updated }));
+  }
   return updated;
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key === HEATMAP_SETTINGS_KEY) cachedHeatmapSettings = null;
+  });
 }
 
 export interface DepthSlice {
@@ -74,9 +86,11 @@ const HEATMAP_ICON_SVG = `<svg viewBox="0 0 16 16" fill="none" stroke="currentCo
  */
 export class HeatmapDataManager {
   private static instance: HeatmapDataManager | null = null;
-  private slices: DepthSlice[] = [];
+  private slicesByTime = new Map<number, DepthSlice>();
+  private lastCacheKey = '';
   private maxSlices = 600;
   private lastSliceTime = 0;
+  private listenerAbort: AbortController | null = null;
 
   public static getInstance(): HeatmapDataManager {
     if (!HeatmapDataManager.instance) {
@@ -91,37 +105,43 @@ export class HeatmapDataManager {
 
   private listenToMarketUpdates(): void {
     if (typeof window === 'undefined') return;
+    this.listenerAbort = new AbortController();
 
-    window.addEventListener('vela:price-tick', ((e: CustomEvent) => {
-      const detail = e.detail;
-      if (!detail) return;
-      const { price, time } = detail;
-      if (!price || !Number.isFinite(price)) return;
+    window.addEventListener(
+      'vela:price-tick',
+      ((e: CustomEvent) => {
+        const detail = e.detail;
+        if (!detail) return;
+        const { price, time } = detail;
+        if (!price || !Number.isFinite(price)) return;
 
-      const now = Number(time || Date.now());
-      const settings = getHeatmapSettings();
-      if (now - this.lastSliceTime >= settings.sampleResolutionMs) {
-        this.recordDepthSnapshot(now, price);
-        this.lastSliceTime = now;
-      }
-    }) as EventListener);
+        const now = Number(time || Date.now());
+        const settings = getHeatmapSettings();
+        if (now - this.lastSliceTime >= settings.sampleResolutionMs) {
+          this.recordDepthSnapshot(now, price);
+          this.lastSliceTime = now;
+        }
+      }) as EventListener,
+      { signal: this.listenerAbort.signal },
+    );
   }
 
   public recordDepthSnapshot(time: number, centerPrice: number): void {
-    const tickStep = this.estimateTickSize(centerPrice);
+    const tickStep = estimateTickSize(centerPrice);
+    const centerIdx = Math.round(centerPrice / tickStep);
     const bids = new Map<number, number>();
     const asks = new Map<number, number>();
     let maxVol = 1;
 
-    // Simulate realistic depth around center price with resting whale limit orders
-    // at round psychological numbers (e.g. 50, 100 intervals)
+    // Integer tick indices avoid floating-point modulo failures on decimal prices
     for (let i = 1; i <= 40; i++) {
-      const askP = Math.round((centerPrice + i * tickStep) / tickStep) * tickStep;
-      const bidP = Math.round((centerPrice - i * tickStep) / tickStep) * tickStep;
+      const askIdx = centerIdx + i;
+      const bidIdx = centerIdx - i;
+      const askP = askIdx * tickStep;
+      const bidP = bidIdx * tickStep;
 
-      // Whale walls at key psychological rounded levels
-      const isAskWall = askP % (tickStep * 10) === 0;
-      const isBidWall = bidP % (tickStep * 10) === 0;
+      const isAskWall = askIdx % 10 === 0;
+      const isBidWall = bidIdx % 10 === 0;
 
       const askVol = isAskWall ? 120 + ((Math.sin(time + i) * 60) % 50) : 15 + ((i * 3) % 25);
       const bidVol = isBidWall ? 130 + ((Math.cos(time + i) * 60) % 50) : 18 + ((i * 4) % 25);
@@ -133,35 +153,40 @@ export class HeatmapDataManager {
       if (bidVol > maxVol) maxVol = bidVol;
     }
 
-    this.slices.push({ time, bids, asks, maxVolume: maxVol });
-    if (this.slices.length > this.maxSlices) {
-      this.slices.shift();
+    if (this.slicesByTime.size >= this.maxSlices) {
+      const oldest = this.slicesByTime.keys().next().value;
+      if (oldest !== undefined) this.slicesByTime.delete(oldest);
     }
+    this.slicesByTime.set(time, { time, bids, asks, maxVolume: maxVol });
   }
 
-  public getOrCreateHistoricalSlices(bars: readonly any[]): DepthSlice[] {
-    if (this.slices.length >= Math.min(60, bars.length)) {
-      return this.slices;
+  public getOrCreateHistoricalSlices(bars: readonly any[], cacheTag = ''): Map<number, DepthSlice> {
+    const first = bars[0];
+    const last = bars[bars.length - 1];
+    const key = `${cacheTag}:${bars.length}:${first?.time ?? 0}:${first?.close ?? 0}:${last?.time ?? 0}`;
+    if (key === this.lastCacheKey && this.slicesByTime.size > 0) {
+      return this.slicesByTime;
     }
+    this.lastCacheKey = key;
+    this.slicesByTime.clear();
 
-    // Populate historical depth slices for visible bars
-    this.slices = [];
     for (let b = 0; b < bars.length; b++) {
       const bar = bars[b];
       if (!bar) continue;
       const centerPrice = (bar.open + bar.close) / 2;
-      const tickStep = this.estimateTickSize(centerPrice);
+      const tickStep = estimateTickSize(centerPrice);
+      const centerIdx = Math.round(centerPrice / tickStep);
       const bids = new Map<number, number>();
       const asks = new Map<number, number>();
       let maxVol = 50;
 
       const seed = Math.sin(bar.time / 10000);
       for (let i = 1; i <= 35; i++) {
-        const askP = Math.round((centerPrice + i * tickStep) / tickStep) * tickStep;
-        const bidP = Math.round((centerPrice - i * tickStep) / tickStep) * tickStep;
+        const askP = (centerIdx + i) * tickStep;
+        const bidP = (centerIdx - i) * tickStep;
 
-        const isAskWall = (i % 8 === 0) || Math.abs(askP - bar.high) < tickStep * 1.5;
-        const isBidWall = (i % 8 === 0) || Math.abs(bidP - bar.low) < tickStep * 1.5;
+        const isAskWall = i % 8 === 0 || Math.abs(askP - bar.high) < tickStep * 1.5;
+        const isBidWall = i % 8 === 0 || Math.abs(bidP - bar.low) < tickStep * 1.5;
 
         const askVol = isAskWall ? 140 + Math.abs(seed * 70) : 12 + ((i * 7) % 30);
         const bidVol = isBidWall ? 150 + Math.abs(seed * 80) : 15 + ((i * 5) % 30);
@@ -173,7 +198,7 @@ export class HeatmapDataManager {
         if (bidVol > maxVol) maxVol = bidVol;
       }
 
-      this.slices.push({
+      this.slicesByTime.set(bar.time, {
         time: bar.time,
         bids,
         asks,
@@ -181,16 +206,13 @@ export class HeatmapDataManager {
       });
     }
 
-    return this.slices;
+    return this.slicesByTime;
   }
 
-  private estimateTickSize(price: number): number {
-    if (price >= 10000) return 5.0;
-    if (price >= 1000) return 1.0;
-    if (price >= 100) return 0.1;
-    if (price >= 10) return 0.01;
-    if (price >= 1) return 0.0001;
-    return 0.00001;
+  public destroy(): void {
+    this.listenerAbort?.abort();
+    this.listenerAbort = null;
+    this.slicesByTime.clear();
   }
 }
 
@@ -218,7 +240,12 @@ class LiquidityHeatmapRendererLayer {
 
     ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
 
+    if (!args?.bars || !Array.isArray(args.bars) || args.bars.length === 0) {
+      return;
+    }
+
     const dpr = args.coords.dpr || 1;
+    const canvasH = this.canvas.height / dpr;
     ctx.save();
     ctx.scale(dpr, dpr);
 
@@ -231,37 +258,38 @@ class LiquidityHeatmapRendererLayer {
     const pxPerBar = args.coords.pxPerBar();
     const cellWidth = Math.max(2, pxPerBar + 1);
 
-    const slices = this.dataManager.getOrCreateHistoricalSlices(args.bars);
-    if (!slices || slices.length === 0) {
+    const slices = this.dataManager.getOrCreateHistoricalSlices(args.bars, String(args.symbol || ''));
+    if (slices.size === 0) {
       ctx.restore();
       return;
     }
 
-    // Render liquidity bands for visible bars
+    const invContrast = 1 / settings.contrast;
+
     for (let i = startIdx; i <= endIdx; i++) {
       const bar = args.bars[i];
       if (!bar) continue;
 
-      const slice = slices[Math.min(i, slices.length - 1)];
+      const slice = slices.get(bar.time);
       if (!slice) continue;
 
       const x = args.coords.logicalToX(i) - cellWidth / 2;
       const maxVol = Math.max(1, slice.maxVolume);
 
-      // 1. Asks (Resistance Liquidity)
       for (const [price, vol] of slice.asks.entries()) {
         const y = args.coords.priceToY(price, args.scale, args.bounds);
-        const ratio = Math.pow(Math.min(1, vol / maxVol), 1 / settings.contrast);
+        if (y < -4 || y > canvasH + 4) continue;
+        const ratio = Math.pow(Math.min(1, vol / maxVol), invContrast);
         if (ratio < 0.15) continue;
 
         ctx.fillStyle = this.getHeatColor(ratio, settings.opacity, settings.colorTheme);
         ctx.fillRect(x, y - 2, cellWidth, 4);
       }
 
-      // 2. Bids (Support Liquidity)
       for (const [price, vol] of slice.bids.entries()) {
         const y = args.coords.priceToY(price, args.scale, args.bounds);
-        const ratio = Math.pow(Math.min(1, vol / maxVol), 1 / settings.contrast);
+        if (y < -4 || y > canvasH + 4) continue;
+        const ratio = Math.pow(Math.min(1, vol / maxVol), invContrast);
         if (ratio < 0.15) continue;
 
         ctx.fillStyle = this.getHeatColor(ratio, settings.opacity, settings.colorTheme);

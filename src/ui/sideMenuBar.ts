@@ -21,9 +21,11 @@ export interface SideMenuAction {
 
 export class SideMenuBar {
   private actions: SideMenuAction[] = [];
+  private actionById = new Map<string, SideMenuAction>();
   private attachedContainer: HTMLElement | null = null;
   private observer: MutationObserver | null = null;
   private checkRaf: number | null = null;
+  private mountTimers: Array<ReturnType<typeof setTimeout>> = [];
   private panelListener: () => void;
 
   constructor(
@@ -32,6 +34,7 @@ export class SideMenuBar {
     actions: SideMenuAction[]
   ) {
     this.actions = actions;
+    this.actionById = new Map(actions.map((a) => [a.id, a]));
     this.panelListener = () => this.updateActiveStates();
 
     if (typeof window !== 'undefined') {
@@ -67,11 +70,14 @@ export class SideMenuBar {
       }
       this.scheduleMountCheck();
     });
-    this.observer.observe(document.body, { childList: true, subtree: true });
+    const root = document.getElementById('app') || document.body;
+    this.observer.observe(root, { childList: true, subtree: true });
 
-    setTimeout(() => this.scheduleMountCheck(), 300);
-    setTimeout(() => this.scheduleMountCheck(), 1200);
-    setTimeout(() => this.scheduleMountCheck(), 2500);
+    this.mountTimers = [
+      setTimeout(() => this.scheduleMountCheck(), 300),
+      setTimeout(() => this.scheduleMountCheck(), 1200),
+      setTimeout(() => this.scheduleMountCheck(), 2500),
+    ];
   }
 
   public mount(dtb: HTMLElement): void {
@@ -114,7 +120,12 @@ export class SideMenuBar {
 
       const hit = document.createElement('div');
       hit.className = 'vela-dtb-hit';
-      hit.innerHTML = act.iconSvg;
+      const svg = String(act.iconSvg || '').trim();
+      if (svg.startsWith('<svg') && !/<script/i.test(svg) && !/\bon\w+\s*=/i.test(svg)) {
+        hit.innerHTML = svg;
+      } else {
+        hit.textContent = act.title.slice(0, 2);
+      }
 
       btn.appendChild(hit);
 
@@ -140,12 +151,13 @@ export class SideMenuBar {
     if (!this.attachedContainer) return;
     const btns = this.attachedContainer.querySelectorAll<HTMLButtonElement>('.omni-sidebar-action-btn');
     btns.forEach((btn) => {
-      const actId = btn.dataset.actionId;
-      const act = this.actions.find((a) => a.id === actId);
+      const actId = btn.dataset.actionId || '';
+      const act = this.actionById.get(actId);
       if (act && act.isActive) {
         try {
           const active = Boolean(act.isActive());
           btn.dataset.active = active ? '1' : '';
+          btn.setAttribute('aria-pressed', active ? 'true' : 'false');
           const hit = btn.querySelector('.vela-dtb-hit') as HTMLElement | null;
           if (hit) {
             hit.style.background = active ? 'var(--vela-hover, rgba(255, 255, 255, 0.12))' : '';
@@ -163,6 +175,8 @@ export class SideMenuBar {
   }
 
   public destroy(): void {
+    for (const t of this.mountTimers) clearTimeout(t);
+    this.mountTimers = [];
     if (this.checkRaf !== null) {
       cancelAnimationFrame(this.checkRaf);
       this.checkRaf = null;

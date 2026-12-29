@@ -1,4 +1,11 @@
 import type { VelaWorkspace } from '@luxalgo/vela/workspace';
+import {
+  isPlainObject,
+  readJsonStorage,
+  readStringStorage,
+  writeJsonStorage,
+  writeStringStorage,
+} from './utils/storage';
 
 const STORAGE_FAV_OPEN = 'omni-fav-bar-open';
 const STORAGE_FAV_POS = 'omni-fav-bar-pos';
@@ -28,23 +35,41 @@ export class FavoritesBarController {
   private barEl: HTMLElement | null = null;
   private isOpen: boolean = false;
   private armedTool: string | null = null;
+  private wsUnsubs: Array<() => void> = [];
 
   constructor(workspace: VelaWorkspace) {
     if (FavoritesBarController.instance) {
-      FavoritesBarController.instance.workspace = workspace;
+      FavoritesBarController.instance.updateWorkspace(workspace);
       return FavoritesBarController.instance;
     }
     this.workspace = workspace;
-    this.isOpen = localStorage.getItem(STORAGE_FAV_OPEN) === 'true';
+    this.isOpen = readStringStorage(STORAGE_FAV_OPEN, 'false') === 'true';
     FavoritesBarController.instance = this;
   }
 
   public updateWorkspace(ws: VelaWorkspace): void {
     this.workspace = ws;
+    this.bindWorkspaceListeners();
+  }
+
+  private bindWorkspaceListeners(): void {
+    this.wsUnsubs.forEach((off) => {
+      try { off(); } catch {}
+    });
+    this.wsUnsubs = [];
+
+    const ws = this.workspace as any;
+    try {
+      const off1 = ws.on?.('drawings:favorites', () => this.render());
+      const off2 = ws.on?.('drawing:favorites', () => this.render());
+      if (typeof off1 === 'function') this.wsUnsubs.push(off1);
+      if (typeof off2 === 'function') this.wsUnsubs.push(off2);
+    } catch {
+      /* ignore */
+    }
   }
 
   init(): void {
-    // Ensure only one global toggle listener exists
     if ((window as any).__velaFavToggleHandler) {
       window.removeEventListener('vela:toggle-favorites-bar', (window as any).__velaFavToggleHandler);
     }
@@ -52,19 +77,25 @@ export class FavoritesBarController {
     (window as any).__velaFavToggleHandler = handler;
     window.addEventListener('vela:toggle-favorites-bar', handler);
 
-    // Listen for drawings events to update armed status or favorite changes
-    const ws = this.workspace as any;
-    try {
-      ws.on?.('drawings:favorites', () => this.render());
-      ws.on?.('drawing:favorites', () => this.render());
-    } catch {
-      /* ignore */
-    }
+    this.bindWorkspaceListeners();
 
     if (this.isOpen) {
       this.show();
     }
     this.updateSidebarStar();
+  }
+
+  destroy(): void {
+    this.wsUnsubs.forEach((off) => {
+      try { off(); } catch {}
+    });
+    this.wsUnsubs = [];
+    if ((window as any).__velaFavToggleHandler) {
+      window.removeEventListener('vela:toggle-favorites-bar', (window as any).__velaFavToggleHandler);
+      delete (window as any).__velaFavToggleHandler;
+    }
+    this.barEl?.remove();
+    this.barEl = null;
   }
 
   toggle(): void {
@@ -77,7 +108,7 @@ export class FavoritesBarController {
 
   show(): void {
     this.isOpen = true;
-    localStorage.setItem(STORAGE_FAV_OPEN, 'true');
+    writeStringStorage(STORAGE_FAV_OPEN, 'true');
     this.ensureBar();
     this.render();
     if (this.barEl) this.barEl.style.display = 'flex';
@@ -86,7 +117,7 @@ export class FavoritesBarController {
 
   hide(): void {
     this.isOpen = false;
-    localStorage.setItem(STORAGE_FAV_OPEN, 'false');
+    writeStringStorage(STORAGE_FAV_OPEN, 'false');
     if (this.barEl) this.barEl.style.display = 'none';
     this.updateSidebarStar();
   }
@@ -138,19 +169,12 @@ export class FavoritesBarController {
     el.id = 'vela-floating-fav-bar';
 
     // Position restoration
-    const savedPos = localStorage.getItem(STORAGE_FAV_POS);
+    const parsedPos = readJsonStorage<unknown>(STORAGE_FAV_POS, null);
     let left = 80;
     let top = window.innerHeight - 80;
-    if (savedPos) {
-      try {
-        const parsed = JSON.parse(savedPos);
-        if (Number.isFinite(parsed.x) && Number.isFinite(parsed.y)) {
-          left = Math.max(10, Math.min(window.innerWidth - 200, parsed.x));
-          top = Math.max(10, Math.min(window.innerHeight - 60, parsed.y));
-        }
-      } catch {
-        /* ignore */
-      }
+    if (isPlainObject(parsedPos) && Number.isFinite(parsedPos.x) && Number.isFinite(parsedPos.y)) {
+      left = Math.max(10, Math.min(window.innerWidth - 200, Number(parsedPos.x)));
+      top = Math.max(10, Math.min(window.innerHeight - 60, Number(parsedPos.y)));
     }
 
     el.style.cssText = `
@@ -208,12 +232,13 @@ export class FavoritesBarController {
         /* ignore */
       }
       const rect = el.getBoundingClientRect();
-      localStorage.setItem(STORAGE_FAV_POS, JSON.stringify({ x: rect.left, y: rect.top }));
+      writeJsonStorage(STORAGE_FAV_POS, { x: rect.left, y: rect.top });
     };
 
     el.addEventListener('pointerdown', onPointerDown);
     el.addEventListener('pointermove', onPointerMove);
     el.addEventListener('pointerup', onPointerUp);
+    el.addEventListener('pointercancel', onPointerUp);
 
     document.body.appendChild(el);
     this.barEl = el;
@@ -238,6 +263,8 @@ export class FavoritesBarController {
       btn.type = 'button';
       btn.className = `vela-fav-tool-btn${this.armedTool === toolType ? ' active' : ''}`;
       btn.title = formatToolTitle(toolType);
+      btn.setAttribute('aria-label', formatToolTitle(toolType));
+      btn.setAttribute('aria-pressed', this.armedTool === toolType ? 'true' : 'false');
       btn.style.cssText = `
         width: 32px;
         height: 32px;
@@ -279,6 +306,7 @@ export class FavoritesBarController {
     closeBtn.type = 'button';
     closeBtn.className = 'vela-fav-close-btn';
     closeBtn.title = 'Hide favorite drawings bar';
+    closeBtn.setAttribute('aria-label', 'Hide favorite drawings bar');
     closeBtn.style.cssText = `
       width: 24px;
       height: 24px;

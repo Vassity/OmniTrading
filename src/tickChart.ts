@@ -30,15 +30,15 @@ export const TICK_INTERVALS = [
   { canonical: '2000T', label: '2,000 Ticks', count: 2000 },
 ];
 
+import { isTickTimeframe, parseTickCount as parseTickTfCount } from './utils/timeframe';
+import { normalizeSymbol } from './utils/symbol';
+
 export function isTickInterval(timeframe: string): boolean {
-  if (!timeframe) return false;
-  return String(timeframe).toUpperCase().endsWith('T');
+  return isTickTimeframe(timeframe);
 }
 
 export function parseTickCount(timeframe: string): number {
-  if (!isTickInterval(timeframe)) return 0;
-  const match = String(timeframe).match(/^(\d+)T$/i);
-  return match ? parseInt(match[1], 10) : 0;
+  return parseTickTfCount(timeframe);
 }
 
 export function formatTickInterval(timeframe: string): string {
@@ -55,6 +55,9 @@ export class TickAggregator {
   private currentBars = new Map<string, TickBar>(); // key: `${symbol}:${count}`
   private completedBars = new Map<string, TickBar[]>();
   private listeners = new Map<string, Set<(bar: TickBar, isComplete: boolean) => void>>();
+  private activeCounts = new Set<number>([100, 250, 500, 1000, 2000]);
+  private listenerAbort: AbortController | null = null;
+  private readonly MAX_KEYS = 200;
 
   public static getInstance(): TickAggregator {
     if (!TickAggregator.instance) {
@@ -69,29 +72,38 @@ export class TickAggregator {
 
   private listenToPriceTicks(): void {
     if (typeof window === 'undefined') return;
+    this.listenerAbort = new AbortController();
 
-    window.addEventListener('vela:price-tick', ((e: CustomEvent) => {
-      const detail = e.detail;
-      if (!detail) return;
-      const { symbol, price, volume, time } = detail;
-      if (!price || !Number.isFinite(price)) return;
+    window.addEventListener(
+      'vela:price-tick',
+      ((e: CustomEvent) => {
+        const detail = e.detail;
+        if (!detail) return;
+        const { symbol, price, volume, time } = detail;
+        if (!Number.isFinite(price) || price <= 0) return;
 
-      const sym = String(symbol || 'DEFAULT').toUpperCase().replace(/[^A-Z0-9]/g, '');
-      const tradeTime = Number(time || Date.now());
-      const tradeVol = Math.max(1, Number(volume) || 1);
+        const sym = normalizeSymbol(symbol) || 'DEFAULT';
+        const tradeTime = Number(time || Date.now());
+        // Preserve fractional crypto volumes instead of forcing >= 1
+        const parsedVol = Number(volume);
+        const tradeVol = Number.isFinite(parsedVol) && parsedVol > 0 ? parsedVol : 0;
 
-      this.processTrade(sym, price, tradeVol, tradeTime);
-    }) as EventListener);
+        this.processTrade(sym, price, tradeVol, tradeTime);
+      }) as EventListener,
+      { signal: this.listenerAbort.signal },
+    );
   }
 
   public processTrade(symbol: string, price: number, volume: number, time: number): void {
-    const supportedCounts = [100, 250, 500, 1000, 2000];
-
-    for (const targetCount of supportedCounts) {
+    for (const targetCount of this.activeCounts) {
       const key = `${symbol}:${targetCount}`;
       let cur = this.currentBars.get(key);
 
       if (!cur) {
+        if (this.currentBars.size >= this.MAX_KEYS) {
+          const oldest = this.currentBars.keys().next().value;
+          if (oldest !== undefined) this.currentBars.delete(oldest);
+        }
         cur = {
           time,
           open: price,
@@ -102,7 +114,7 @@ export class TickAggregator {
           tickCount: 1,
         };
         this.currentBars.set(key, cur);
-        this.notify(key, cur, false);
+        this.notify(key, { ...cur }, false);
       } else {
         cur.high = Math.max(cur.high, price);
         cur.low = Math.min(cur.low, price);
@@ -111,22 +123,23 @@ export class TickAggregator {
         cur.tickCount += 1;
 
         if (cur.tickCount >= targetCount) {
-          // Bar completed
           let history = this.completedBars.get(key);
           if (!history) {
+            if (this.completedBars.size >= this.MAX_KEYS) {
+              const oldest = this.completedBars.keys().next().value;
+              if (oldest !== undefined) this.completedBars.delete(oldest);
+            }
             history = [];
             this.completedBars.set(key, history);
           }
-          history.push({ ...cur });
+          const completed = { ...cur };
+          history.push(completed);
           if (history.length > 1000) history.shift();
 
-          this.notify(key, cur, true);
-
-          // Start fresh bar
+          this.notify(key, completed, true);
           this.currentBars.delete(key);
         } else {
-          // Live tick update within current bar
-          this.notify(key, cur, false);
+          this.notify(key, { ...cur }, false);
         }
       }
     }
@@ -137,7 +150,9 @@ export class TickAggregator {
     targetCount: number,
     callback: (bar: TickBar, isComplete: boolean) => void
   ): () => void {
-    const key = `${symbol.toUpperCase().replace(/[^A-Z0-9]/g, '')}:${targetCount}`;
+    const count = Math.max(1, Math.floor(targetCount));
+    this.activeCounts.add(count);
+    const key = `${normalizeSymbol(symbol)}:${count}`;
     let set = this.listeners.get(key);
     if (!set) {
       set = new Set();
@@ -145,12 +160,15 @@ export class TickAggregator {
     }
     set.add(callback);
 
-    // Provide initial current bar if any
     const cur = this.currentBars.get(key);
-    if (cur) callback(cur, false);
+    if (cur) callback({ ...cur }, false);
 
     return () => {
-      set?.delete(callback);
+      const s = this.listeners.get(key);
+      if (s) {
+        s.delete(callback);
+        if (s.size === 0) this.listeners.delete(key);
+      }
     };
   }
 
@@ -167,7 +185,15 @@ export class TickAggregator {
   }
 
   public getHistory(symbol: string, targetCount: number): TickBar[] {
-    const key = `${symbol.toUpperCase().replace(/[^A-Z0-9]/g, '')}:${targetCount}`;
-    return this.completedBars.get(key) || [];
+    const key = `${normalizeSymbol(symbol)}:${Math.max(1, Math.floor(targetCount))}`;
+    return [...(this.completedBars.get(key) || [])];
+  }
+
+  public destroy(): void {
+    this.listenerAbort?.abort();
+    this.listenerAbort = null;
+    this.listeners.clear();
+    this.currentBars.clear();
+    this.completedBars.clear();
   }
 }

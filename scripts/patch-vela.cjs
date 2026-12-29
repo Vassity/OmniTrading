@@ -35,6 +35,9 @@ const files = fs.readdirSync(distDir).filter((f) => f.endsWith('.js') || f.endsW
 
 const matchedHunks = new Set();
 
+const SAFE_READ_JSON_EXPR = (key, fallback = '[]') =>
+  `(() => { try { const _r = localStorage.getItem(${key}); return _r ? JSON.parse(_r) : ${fallback}; } catch { return ${fallback}; } })()`;
+
 for (const file of files) {
   const p = path.join(distDir, file);
   let content = fs.readFileSync(p, 'utf8');
@@ -46,6 +49,9 @@ for (const file of files) {
   if (content.includes(targetWick)) {
     content = content.replace(targetWick, replWick);
     modified = true;
+    matchedHunks.add('1-wick');
+  } else if (content.includes('const topY = Math.min(hY, lY);')) {
+    matchedHunks.add('1-wick');
   }
 
   // 2. Aggregate wick calculation
@@ -54,6 +60,9 @@ for (const file of files) {
   if (content.includes(targetAgg)) {
     content = content.replaceAll(targetAgg, replAgg);
     modified = true;
+    matchedHunks.add('2-agg-wick');
+  } else if (content.includes('const y1 = yOf(s.hi), y2 = yOf(s.lo);')) {
+    matchedHunks.add('2-agg-wick');
   }
 
   // 3. shiftScale (drag inversion)
@@ -62,6 +71,9 @@ for (const file of files) {
   if (content.includes(targetShift)) {
     content = content.replaceAll(targetShift, replShift);
     modified = true;
+    matchedHunks.add('3-shift-scale');
+  } else if (content.includes('const effDy = start.invert ? -dy : dy;')) {
+    matchedHunks.add('3-shift-scale');
   }
 
   // 4. reframeKeepZoom - preserve user-dragged rightOffset instead of resetting
@@ -70,6 +82,9 @@ for (const file of files) {
   if (content.includes(targetReframe)) {
     content = content.replaceAll(targetReframe, replReframe);
     modified = true;
+    matchedHunks.add('4-reframe');
+  } else if (content.includes('const targetRO = curRO > 0 ? curRO')) {
+    matchedHunks.add('4-reframe');
   }
 
   // 5. setVisibleRange - ensure right margin is respected at latest bar
@@ -78,6 +93,9 @@ for (const file of files) {
   if (content.includes(targetSVR)) {
     content = content.replaceAll(targetSVR, replSVR);
     modified = true;
+    matchedHunks.add('5-svr');
+  } else if (content.includes('const defMarg = Math.max(8, this.scene.style.margins.right || 12);')) {
+    matchedHunks.add('5-svr');
   }
 
   // 6. updateBar - preserve view when user dragged chart left (rightOffset > margin)
@@ -86,6 +104,9 @@ for (const file of files) {
   if (content.includes(targetHold)) {
     content = content.replaceAll(targetHold, replHold);
     modified = true;
+    matchedHunks.add('6-hold-view');
+  } else if (content.includes('vp.rightOffset > (this.scene.style.margins.right || 12)')) {
+    matchedHunks.add('6-hold-view');
   }
 
   // 7. DEFAULT_MARGINS right default to 12
@@ -94,72 +115,76 @@ for (const file of files) {
   if (content.includes(targetDefMarg)) {
     content = content.replaceAll(targetDefMarg, replDefMarg);
     modified = true;
+    matchedHunks.add('7-def-margins');
+  } else if (content.includes(replDefMarg)) {
+    matchedHunks.add('7-def-margins');
   }
 
   // 8. Double-click Candlesticks -> Chart Settings Symbol; Double-click Indicator -> Indicator Settings
+  // Uses a shared _hitTestIndicator helper to avoid duplicating hit-test geometry in Hunk 8b.
   const targetDblClickRegex = /dataDblClick\(_x, y\) \{[\s\S]*?this\.emitPaneAction\(\{ type: "maximize", paneId: pane\.id, maximized \}\);\s*\}/g;
-  if (content.match(targetDblClickRegex)) {
-    content = content.replace(targetDblClickRegex, `dataDblClick(_x, y) {
+  if (content.includes('this._hitTestIndicator') || content.includes('let targetIndId = null;')) {
+    matchedHunks.add('8-dblclick');
+  } else if (content.match(targetDblClickRegex)) {
+    content = content.replace(targetDblClickRegex, `_hitTestIndicator(x, y, pane, pad = 2) {
+    if (!pane || !this.scene?.indicators) return null;
+    const logical = Math.round(this.coords.xToLogical(x));
+    for (const m of this.scene.indicators.values()) {
+      if (m.hidden) continue;
+      if (pane.kind !== "price" && m.paneId !== pane.id) continue;
+      const off = this.scene.offsetOf ? this.scene.offsetOf(m.id) : 0;
+      if (Array.isArray(m.series)) {
+        const idx = logical - off;
+        for (const s of m.series) {
+          if (s.points && idx >= 0 && idx < s.points.length && s.points[idx]?.value != null) {
+            const py = this.coords.priceToY(s.points[idx].value, pane.scale, pane.bounds);
+            if (Math.abs(y - py) <= 12 + pad) return m.id;
+          }
+        }
+      }
+      if (Array.isArray(m.lines)) {
+        for (const ln of m.lines) {
+          const lx1 = ln.xloc === "bar_index" ? this.coords.logicalToX(ln.x1 + off) : this.coords.timeToX(ln.x1);
+          const lx2 = ln.xloc === "bar_index" ? this.coords.logicalToX(ln.x2 + off) : this.coords.timeToX(ln.x2);
+          const ly1 = this.coords.priceToY(ln.y1, pane.scale, pane.bounds);
+          const ly2 = this.coords.priceToY(ln.y2, pane.scale, pane.bounds);
+          const dx = lx2 - lx1, dy = ly2 - ly1;
+          const lenSq = dx * dx + dy * dy;
+          let t = lenSq === 0 ? 0 : ((x - lx1) * dx + (y - ly1) * dy) / lenSq;
+          t = Math.max(0, Math.min(1, t));
+          if (Math.hypot(x - (lx1 + t * dx), y - (ly1 + t * dy)) <= 10 + pad) return m.id;
+        }
+      }
+      if (Array.isArray(m.boxes)) {
+        for (const bx of m.boxes) {
+          const bx1 = bx.xloc === "bar_index" ? this.coords.logicalToX(bx.left + off) : this.coords.timeToX(bx.left);
+          const bx2 = bx.xloc === "bar_index" ? this.coords.logicalToX(bx.right + off) : this.coords.timeToX(bx.right);
+          const by1 = this.coords.priceToY(bx.top, pane.scale, pane.bounds);
+          const by2 = this.coords.priceToY(bx.bottom, pane.scale, pane.bounds);
+          if (x >= Math.min(bx1, bx2) - (6 + pad) && x <= Math.max(bx1, bx2) + (6 + pad) && y >= Math.min(by1, by2) - (6 + pad) && y <= Math.max(by1, by2) + (6 + pad)) {
+            return m.id;
+          }
+        }
+      }
+      if (Array.isArray(m.labels)) {
+        for (const lb of m.labels) {
+          const lbX = lb.xloc === "bar_index" ? this.coords.logicalToX(lb.x + off) : this.coords.timeToX(lb.x);
+          const lbY = this.coords.priceToY(lb.y, pane.scale, pane.bounds);
+          if (Math.hypot(x - lbX, y - lbY) <= 18 + pad) return m.id;
+        }
+      }
+    }
+    return null;
+  }
+
+  dataDblClick(_x, y) {
     const x = _x;
     const pane = this.paneNodeAtY(y) ?? this.nearestPaneToY(y);
     if (!pane) return;
 
-    let targetIndId = null;
-    if (this.selectedChartEntity?.type === "indicator") {
-      targetIndId = this.selectedChartEntity.id;
-    }
-    if (!targetIndId && pane && this.scene?.indicators) {
-      const logical = Math.round(this.coords.xToLogical(x));
-      for (const m of this.scene.indicators.values()) {
-        if (m.hidden) continue;
-        if (pane.kind !== "price" && m.paneId !== pane.id) continue;
-        const off = this.scene.offsetOf ? this.scene.offsetOf(m.id) : 0;
-        if (Array.isArray(m.series)) {
-          const idx = logical - off;
-          for (const s of m.series) {
-            if (s.points && idx >= 0 && idx < s.points.length && s.points[idx]?.value != null) {
-              const py = this.coords.priceToY(s.points[idx].value, pane.scale, pane.bounds);
-              if (Math.abs(y - py) <= 14) { targetIndId = m.id; break; }
-            }
-          }
-        }
-        if (targetIndId) break;
-        if (Array.isArray(m.lines)) {
-          for (const ln of m.lines) {
-            const lx1 = ln.xloc === "bar_index" ? this.coords.logicalToX(ln.x1 + off) : this.coords.timeToX(ln.x1);
-            const lx2 = ln.xloc === "bar_index" ? this.coords.logicalToX(ln.x2 + off) : this.coords.timeToX(ln.x2);
-            const ly1 = this.coords.priceToY(ln.y1, pane.scale, pane.bounds);
-            const ly2 = this.coords.priceToY(ln.y2, pane.scale, pane.bounds);
-            const dx = lx2 - lx1, dy = ly2 - ly1;
-            const lenSq = dx * dx + dy * dy;
-            let t = lenSq === 0 ? 0 : ((x - lx1) * dx + (y - ly1) * dy) / lenSq;
-            t = Math.max(0, Math.min(1, t));
-            if (Math.hypot(x - (lx1 + t * dx), y - (ly1 + t * dy)) <= 12) { targetIndId = m.id; break; }
-          }
-        }
-        if (targetIndId) break;
-        if (Array.isArray(m.boxes)) {
-          for (const bx of m.boxes) {
-            const bx1 = bx.xloc === "bar_index" ? this.coords.logicalToX(bx.left + off) : this.coords.timeToX(bx.left);
-            const bx2 = bx.xloc === "bar_index" ? this.coords.logicalToX(bx.right + off) : this.coords.timeToX(bx.right);
-            const by1 = this.coords.priceToY(bx.top, pane.scale, pane.bounds);
-            const by2 = this.coords.priceToY(bx.bottom, pane.scale, pane.bounds);
-            if (x >= Math.min(bx1, bx2) - 8 && x <= Math.max(bx1, bx2) + 8 && y >= Math.min(by1, by2) - 8 && y <= Math.max(by1, by2) + 8) {
-              targetIndId = m.id; break;
-            }
-          }
-        }
-        if (targetIndId) break;
-        if (Array.isArray(m.labels)) {
-          for (const lb of m.labels) {
-            const lbX = lb.xloc === "bar_index" ? this.coords.logicalToX(lb.x + off) : this.coords.timeToX(lb.x);
-            const lbY = this.coords.priceToY(lb.y, pane.scale, pane.bounds);
-            if (Math.hypot(x - lbX, y - lbY) <= 20) { targetIndId = m.id; break; }
-          }
-        }
-        if (targetIndId) break;
-      }
-    }
+    let targetIndId = this.selectedChartEntity?.type === "indicator"
+      ? this.selectedChartEntity.id
+      : this._hitTestIndicator(x, y, pane, 2);
 
     if (targetIndId) {
       if (typeof this.openIndicatorSettings === "function") {
@@ -205,11 +230,14 @@ for (const file of files) {
     this.emitPaneAction({ type: "maximize", paneId: pane.id, maximized });
   }`);
     modified = true;
+    matchedHunks.add('8-dblclick');
   }
 
   // 8b. Single-click selection for Indicators and Candlesticks
   const targetHandleClick = `handleClick(x, y) {\n    if (this.coords.barCount === 0) return;\n    const logical = Math.round(this.coords.xToLogical(x));\n    const onBar = logical >= 0 && logical < this.coords.barCount;\n    const inData = x >= 0 && y >= 0 && x <= this.coords.width && y <= this.coords.height;\n    const pane = inData ? this.paneNodeAtY(y) : null;`;
-  if (content.includes(targetHandleClick) && !content.includes('selectedChartEntity')) {
+  if (content.includes('selectedChartEntity')) {
+    matchedHunks.add('8b-click');
+  } else if (content.includes(targetHandleClick)) {
     content = content.replace(targetHandleClick, `handleClick(x, y) {
     if (this.coords.barCount === 0) return;
     const logical = Math.round(this.coords.xToLogical(x));
@@ -218,58 +246,7 @@ for (const file of files) {
     const pane = inData ? this.paneNodeAtY(y) : null;
 
     try {
-      let hitInd = null;
-      if (pane && this.scene?.indicators) {
-        for (const m of this.scene.indicators.values()) {
-          if (m.hidden) continue;
-          if (pane.kind !== "price" && m.paneId !== pane.id) continue;
-          const off = this.scene.offsetOf ? this.scene.offsetOf(m.id) : 0;
-          if (Array.isArray(m.series)) {
-            const idx = logical - off;
-            for (const s of m.series) {
-              if (s.points && idx >= 0 && idx < s.points.length && s.points[idx]?.value != null) {
-                const py = this.coords.priceToY(s.points[idx].value, pane.scale, pane.bounds);
-                if (Math.abs(y - py) <= 12) { hitInd = m.id; break; }
-              }
-            }
-          }
-          if (hitInd) break;
-          if (Array.isArray(m.lines)) {
-            for (const ln of m.lines) {
-              const lx1 = ln.xloc === "bar_index" ? this.coords.logicalToX(ln.x1 + off) : this.coords.timeToX(ln.x1);
-              const lx2 = ln.xloc === "bar_index" ? this.coords.logicalToX(ln.x2 + off) : this.coords.timeToX(ln.x2);
-              const ly1 = this.coords.priceToY(ln.y1, pane.scale, pane.bounds);
-              const ly2 = this.coords.priceToY(ln.y2, pane.scale, pane.bounds);
-              const dx = lx2 - lx1, dy = ly2 - ly1;
-              const lenSq = dx * dx + dy * dy;
-              let t = lenSq === 0 ? 0 : ((x - lx1) * dx + (y - ly1) * dy) / lenSq;
-              t = Math.max(0, Math.min(1, t));
-              if (Math.hypot(x - (lx1 + t * dx), y - (ly1 + t * dy)) <= 10) { hitInd = m.id; break; }
-            }
-          }
-          if (hitInd) break;
-          if (Array.isArray(m.boxes)) {
-            for (const bx of m.boxes) {
-              const bx1 = bx.xloc === "bar_index" ? this.coords.logicalToX(bx.left + off) : this.coords.timeToX(bx.left);
-              const bx2 = bx.xloc === "bar_index" ? this.coords.logicalToX(bx.right + off) : this.coords.timeToX(bx.right);
-              const by1 = this.coords.priceToY(bx.top, pane.scale, pane.bounds);
-              const by2 = this.coords.priceToY(bx.bottom, pane.scale, pane.bounds);
-              if (x >= Math.min(bx1, bx2) - 6 && x <= Math.max(bx1, bx2) + 6 && y >= Math.min(by1, by2) - 6 && y <= Math.max(by1, by2) + 6) {
-                hitInd = m.id; break;
-              }
-            }
-          }
-          if (hitInd) break;
-          if (Array.isArray(m.labels)) {
-            for (const lb of m.labels) {
-              const lbX = lb.xloc === "bar_index" ? this.coords.logicalToX(lb.x + off) : this.coords.timeToX(lb.x);
-              const lbY = this.coords.priceToY(lb.y, pane.scale, pane.bounds);
-              if (Math.hypot(x - lbX, y - lbY) <= 18) { hitInd = m.id; break; }
-            }
-          }
-          if (hitInd) break;
-        }
-      }
+      const hitInd = this._hitTestIndicator ? this._hitTestIndicator(x, y, pane, 0) : null;
       if (hitInd) {
         this.selectedChartEntity = { type: "indicator", id: hitInd };
         this.inputsUI?.selectRow(hitInd);
@@ -285,6 +262,7 @@ for (const file of files) {
       }
     } catch(e) {}`);
     modified = true;
+    matchedHunks.add('8b-click');
   }
 
   // 9. DrawingToolbar: Add Star Button & Spread Toggle Button
@@ -314,7 +292,9 @@ for (const file of files) {
 
   // 10. SettingsDialog Footer: Template ▾ dropdown + Save as... + Cancel / Ok buttons (Images 1 & 2 / requirement 1)
   const targetSettingsFooterRegex = /variant:\s*"settings",\s*headerStart:\s*burger,\s*closeOnBackdrop:\s*true,\s*footer:\s*\(foot\)\s*=>\s*\{[\s\S]*?foot\.appendChild\((?:resetBtn|rightBox)\);\s*\}/g;
-  if (content.match(targetSettingsFooterRegex)) {
+  if (content.includes('__openSaveChartTemplateModal')) {
+    matchedHunks.add('10-settings-footer');
+  } else if (content.match(targetSettingsFooterRegex)) {
     content = content.replace(targetSettingsFooterRegex, `variant: "settings",
       headerStart: burger,
       closeOnBackdrop: true,
@@ -370,9 +350,9 @@ for (const file of files) {
             } else {
               const name = prompt("Enter a name for this chart template (e.g. Clean View):");
               if (name && name.trim()) {
-                const list = JSON.parse(localStorage.getItem("omni-chart-templates-v2") || "[]");
+                const list = ${SAFE_READ_JSON_EXPR('"omni-chart-templates-v2"', '[]')};
                 list.push({ name: name.trim(), config: this.config });
-                localStorage.setItem("omni-chart-templates-v2", JSON.stringify(list));
+                try { localStorage.setItem("omni-chart-templates-v2", JSON.stringify(list)); } catch {}
                 renderTplMenu();
               }
             }
@@ -385,7 +365,7 @@ for (const file of files) {
           tplMenu.appendChild(sep);
 
           // Saved templates
-          const savedTemplates = window.__getChartTemplates ? window.__getChartTemplates() : (JSON.parse(localStorage.getItem("omni-chart-templates-v2") || "[]"));
+          const savedTemplates = window.__getChartTemplates ? window.__getChartTemplates() : ${SAFE_READ_JSON_EXPR('"omni-chart-templates-v2"', '[]')};
           if (savedTemplates.length === 0) {
             const noTpl = document.createElement("div");
             noTpl.style.cssText = "padding:6px 12px;color:var(--vela-fg-muted, #94a3b8);font-size:12px;font-style:italic;";
@@ -433,19 +413,32 @@ for (const file of files) {
           }
         };
 
+        let closeOutside = null;
+        const hideTplMenu = () => {
+          tplMenu.style.display = "none";
+          if (closeOutside) {
+            document.removeEventListener("click", closeOutside);
+            closeOutside = null;
+          }
+        };
+
         tplBtn.onclick = (e) => {
           e.stopPropagation();
           const open = tplMenu.style.display === "block";
           document.querySelectorAll(".vela-sd-tpl-menu").forEach((m) => m.style.display = "none");
-          if (!open) {
+          if (open) {
+            hideTplMenu();
+          } else {
             renderTplMenu();
             tplMenu.style.display = "block";
+            closeOutside = (ev) => {
+              if (!tplMenu.isConnected || (!tplMenu.contains(ev.target) && ev.target !== tplBtn)) {
+                hideTplMenu();
+              }
+            };
+            document.addEventListener("click", closeOutside);
           }
         };
-
-        document.addEventListener("click", () => {
-          tplMenu.style.display = "none";
-        });
 
         leftBox.appendChild(tplBtn);
         leftBox.appendChild(tplMenu);
@@ -483,11 +476,14 @@ for (const file of files) {
         foot.appendChild(rightBox);
       }`);
     modified = true;
+    matchedHunks.add('10-settings-footer');
   }
 
   // 11. Indicator Settings Dialog Footer: Template ▾ dropdown + Save as... presets (Item 1)
   const targetIndFooterRegex = /footer:\s*(?:\(foot\)|m|\(m\))\s*=>\s*\{\s*(?:foot|m)\.append\(\s*this\.resetAction\(\)\s*,\s*this\.dialogButton\(\s*this\.t\(\s*(\w+)\.cancel\s*\)\s*,\s*false\s*,\s*\(\)\s*=>\s*this\.revertAndClose\(\)\s*\)\s*,\s*this\.dialogButton\(\s*this\.t\(\s*\1\.ok\s*\)\s*,\s*true\s*,\s*\(\)\s*=>\s*this\.close\(\)\s*\)\s*\);?\s*\}/g;
-  if (content.match(targetIndFooterRegex)) {
+  if (content.includes('omni-ind-presets-')) {
+    matchedHunks.add('11-ind-footer');
+  } else if (content.match(targetIndFooterRegex)) {
     content = content.replace(targetIndFooterRegex, (match, textVar) => `footer: (foot) => {
         foot.style.cssText = "padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:8px;position:relative;";
         
@@ -535,12 +531,12 @@ for (const file of files) {
             const name = prompt("Enter a name for this indicator preset (e.g. Scalp Settings):");
             if (name && name.trim()) {
               const k = indKey();
-              const list = JSON.parse(localStorage.getItem(k) || "[]");
+              const list = ${SAFE_READ_JSON_EXPR('k', '[]')};
               const entry = { name: name.trim(), values: { ...this.row?.values }, propValues: { ...this.row?.propValues } };
               const existIdx = list.findIndex(p => p.name === name.trim());
               if (existIdx >= 0) list[existIdx] = entry;
               else list.push(entry);
-              localStorage.setItem(k, JSON.stringify(list));
+              try { localStorage.setItem(k, JSON.stringify(list)); } catch {}
               renderTplMenu();
             }
           };
@@ -553,7 +549,7 @@ for (const file of files) {
 
           // Saved presets
           const k = indKey();
-          const presets = JSON.parse(localStorage.getItem(k) || "[]");
+          const presets = ${SAFE_READ_JSON_EXPR('k', '[]')};
           if (presets.length === 0) {
             const empty = document.createElement("div");
             empty.style.cssText = "padding:6px 12px;color:var(--vela-fg-muted, #94a3b8);font-size:12px;font-style:italic;";
@@ -576,9 +572,9 @@ for (const file of files) {
               delBtn.onmouseleave = () => delBtn.style.background = "transparent";
               delBtn.onclick = (e) => {
                 e.stopPropagation();
-                const curr = JSON.parse(localStorage.getItem(k) || "[]");
+                const curr = ${SAFE_READ_JSON_EXPR('k', '[]')};
                 const next = curr.filter(x => x.name !== p.name);
-                localStorage.setItem(k, JSON.stringify(next));
+                try { localStorage.setItem(k, JSON.stringify(next)); } catch {}
                 renderTplMenu();
               };
               item.appendChild(delBtn);
@@ -615,19 +611,32 @@ for (const file of files) {
           }
         };
 
+        let closeIndOutside = null;
+        const hideIndTplMenu = () => {
+          tplMenu.style.display = "none";
+          if (closeIndOutside) {
+            document.removeEventListener("click", closeIndOutside);
+            closeIndOutside = null;
+          }
+        };
+
         tplBtn.onclick = (e) => {
           e.stopPropagation();
           const open = tplMenu.style.display === "block";
           document.querySelectorAll(".vela-sd-tpl-menu").forEach((m) => m.style.display = "none");
-          if (!open) {
+          if (open) {
+            hideIndTplMenu();
+          } else {
             renderTplMenu();
             tplMenu.style.display = "block";
+            closeIndOutside = (ev) => {
+              if (!tplMenu.isConnected || (!tplMenu.contains(ev.target) && ev.target !== tplBtn)) {
+                hideIndTplMenu();
+              }
+            };
+            document.addEventListener("click", closeIndOutside);
           }
         };
-
-        document.addEventListener("click", () => {
-          tplMenu.style.display = "none";
-        });
 
         leftBox.appendChild(tplBtn);
         leftBox.appendChild(tplMenu);
@@ -647,6 +656,7 @@ for (const file of files) {
         foot.appendChild(rightBox);
       }`);
     modified = true;
+    matchedHunks.add('11-ind-footer');
   }
 
   // 11. Magnet Snap: Shift key temporary toggle off/on while dragging or holding
@@ -733,19 +743,19 @@ for (const file of files) {
   const targetIpRowNameRegex = /const name = doc\.createElement\("span"\);\s*name\.className = "vela-ip-name";\s*name\.textContent = r\.name;\s*(row\d*)\.appendChild\(name\);/g;
   if (content.match(targetIpRowNameRegex) && !content.includes('vela-ip-fav')) {
     content = content.replace(targetIpRowNameRegex, (match, rowVar) => `if (opts.library !== void 0) {
-        const favs = JSON.parse(localStorage.getItem("omni-indicator-favorites") || "[]");
-        const isFav = favs.includes(r.name);
+        const favs = ${SAFE_READ_JSON_EXPR('"omni-indicator-favorites"', '[]')};
+        const isFav = Array.isArray(favs) && favs.includes(r.name);
         const starBtn = doc.createElement("button");
         starBtn.className = "vela-ip-fav" + (isFav ? " active" : "");
         starBtn.textContent = isFav ? "★" : "☆";
         starBtn.title = isFav ? "Remove from favorites" : "Add to favorites";
         starBtn.onclick = (e) => {
           e.stopPropagation();
-          const curr = JSON.parse(localStorage.getItem("omni-indicator-favorites") || "[]");
+          const curr = ${SAFE_READ_JSON_EXPR('"omni-indicator-favorites"', '[]')};
           const idx = curr.indexOf(r.name);
           if (idx >= 0) curr.splice(idx, 1);
           else curr.push(r.name);
-          localStorage.setItem("omni-indicator-favorites", JSON.stringify(curr));
+          try { localStorage.setItem("omni-indicator-favorites", JSON.stringify(curr)); } catch {}
           this.refresh();
         };
         ` + rowVar + `.prepend(starBtn);
@@ -758,8 +768,8 @@ for (const file of files) {
   }
 
   const targetByCat = `    const byCat = /* @__PURE__ */ new Map();`;
-  const replByCat = `    const favsList = JSON.parse(localStorage.getItem("omni-indicator-favorites") || "[]");
-    const favRows = library.map((r, i) => [r, i]).filter(([r]) => favsList.includes(r.name) && match(r));
+  const replByCat = `    const favsList = ${SAFE_READ_JSON_EXPR('"omni-indicator-favorites"', '[]')};
+    const favRows = library.map((r, i) => [r, i]).filter(([r]) => Array.isArray(favsList) && favsList.includes(r.name) && match(r));
     if (favRows.length > 0) {
       const favCard = doc.createElement("div");
       favCard.className = "vela-ip-oncard";
@@ -793,8 +803,8 @@ for (const file of files) {
     const ` + rowVar + ` = this.rows.get(id);
     if (!` + rowVar + `) return null;
     const stack = this.stackItems(id);
-    const favs = JSON.parse(localStorage.getItem("omni-indicator-favorites") || "[]");
-    const isFav = favs.includes(` + rowVar + `.title);
+    const favs = ${SAFE_READ_JSON_EXPR('"omni-indicator-favorites"', '[]')};
+    const isFav = Array.isArray(favs) && favs.includes(` + rowVar + `.title);
     return [
       {
         id: "duplicate",
@@ -830,11 +840,11 @@ for (const file of files) {
         if (itemId === "toggle-fav") {
           const r = this.rows.get(id);
           if (r?.title) {
-            const curr = JSON.parse(localStorage.getItem("omni-indicator-favorites") || "[]");
+            const curr = ${SAFE_READ_JSON_EXPR('"omni-indicator-favorites"', '[]')};
             const idx = curr.indexOf(r.title);
             if (idx >= 0) curr.splice(idx, 1);
             else curr.push(r.title);
-            localStorage.setItem("omni-indicator-favorites", JSON.stringify(curr));
+            try { localStorage.setItem("omni-indicator-favorites", JSON.stringify(curr)); } catch {}
           }
           return;
         }
@@ -992,9 +1002,9 @@ for (const file of files) {
     // Trading Section
     body.append(sid(this.section("Trading"), "trading"));
     try {
-      const trSettings = JSON.parse(localStorage.getItem("omni-trading-settings") || "{}");
+      const trSettings = ${SAFE_READ_JSON_EXPR('"omni-trading-settings"', '{}')};
       const saveTr = () => {
-        localStorage.setItem("omni-trading-settings", JSON.stringify(trSettings));
+        try { localStorage.setItem("omni-trading-settings", JSON.stringify(trSettings)); } catch {}
         window.dispatchEvent(new CustomEvent("vela:trading-settings-updated", { detail: trSettings }));
       };
 
@@ -1204,9 +1214,9 @@ for (const file of files) {
     // Alerts Section
     body.append(sid(this.section("Alerts"), "alerts"));
     try {
-      const alSettings = JSON.parse(localStorage.getItem("omni-alerts-settings") || "{}");
+      const alSettings = ${SAFE_READ_JSON_EXPR('"omni-alerts-settings"', '{}')};
       const saveAl = () => {
-        localStorage.setItem("omni-alerts-settings", JSON.stringify(alSettings));
+        try { localStorage.setItem("omni-alerts-settings", JSON.stringify(alSettings)); } catch {}
         window.dispatchEvent(new CustomEvent("vela:alerts-settings-updated", { detail: alSettings }));
       };
 
@@ -1318,7 +1328,12 @@ for (const file of files) {
         tab.style.alignItems = "center";
         tab.style.gap = "9px";
         tab.style.width = "100%";
-        tab.innerHTML = ic ? \`\${ic}<span>\${label}</span>\` : \`<span>\${label}</span>\`;`);
+        if (ic) {
+          tab.innerHTML = ic;
+        }
+        const labelSpan = document.createElement("span");
+        labelSpan.textContent = label;
+        tab.appendChild(labelSpan);`);
       modified = true;
     }
   }
@@ -1404,7 +1419,9 @@ for (const file of files) {
 
   // 24. Chart Settings: Scales & Lines - Bid and ask lines (Spread)
   const targetLastPriceLineRegex = /(body\.append\(sid\(this\.boolRow\(\w+\.lastPriceLine[\s\S]*?"scales\.price-scale\.last-price-line"\)\);)/;
-  if (!content.includes('"scales.price-scale.spread-lines"') && content.match(targetLastPriceLineRegex)) {
+  if (content.includes('"scales.price-scale.spread-lines"')) {
+    matchedHunks.add('24-spread-scale');
+  } else if (content.match(targetLastPriceLineRegex)) {
     content = content.replace(targetLastPriceLineRegex, `$1
     body.append(sid(this.boolRow("Bid and ask lines (Spread)", window.__spreadVisualizer ? window.__spreadVisualizer.isVisible() : (localStorage.getItem("omni-spread-visible") !== "false"), (v) => {
       if (window.__spreadVisualizer) {
@@ -1415,14 +1432,7 @@ for (const file of files) {
       }
     }), "scales.price-scale.spread-lines"));`);
     modified = true;
-  }
-
-  // 25. Chart Settings: Trading Section - Bid and ask lines (Spread)
-  const targetSnapRow = `body.append(snapRow);\n      attachSub(snapRow, "Visible on all devices without synchronization");`;
-  const replSnapRowWithSpread = `body.append(snapRow);\n      attachSub(snapRow, "Visible on all devices without synchronization");\n\n      // 14. Bid and ask lines (Spread)\n      const spreadRow = this.boolRow("Bid and ask lines (Spread)", window.__spreadVisualizer ? window.__spreadVisualizer.isVisible() : (localStorage.getItem("omni-spread-visible") !== "false"), (v) => {\n        if (window.__spreadVisualizer) {\n          window.__spreadVisualizer.setVisible(v);\n        } else {\n          localStorage.setItem("omni-spread-visible", String(v));\n          window.dispatchEvent(new CustomEvent("vela:spread-visibility-updated", { detail: { visible: v } }));\n        }\n      });\n      body.append(spreadRow);\n      attachSub(spreadRow, "Display real-time bid and ask spread lines on chart");`;
-  if (content.includes(targetSnapRow) && !content.includes('Display real-time bid and ask spread lines on chart')) {
-    content = content.replace(targetSnapRow, replSnapRowWithSpread);
-    modified = true;
+    matchedHunks.add('24-spread-scale');
   }
 
   // 26. Custom Timeframe Parser: Ticks ('T'), Range ('R'), Volume ('V')
@@ -1510,7 +1520,7 @@ if (fs.existsSync(zagMenuDir)) {
 // 22. Patch @luxalgo/vela-ui dropdown-menu controller to retain open state
 const velaUiDir = path.join(__dirname, '..', 'node_modules', '@luxalgo', 'vela-ui', 'dist');
 if (fs.existsSync(velaUiDir)) {
-  const uiFiles = fs.readdirSync(velaUiDir).filter((f) => f.endsWith('.js'));
+  const uiFiles = fs.readdirSync(velaUiDir).filter((f) => f.endsWith('.js') || f.endsWith('.cjs'));
   for (const uf of uiFiles) {
     const up = path.join(velaUiDir, uf);
     let uContent = fs.readFileSync(up, 'utf8');
@@ -1529,13 +1539,18 @@ if (fs.existsSync(velaUiDir)) {
   }
 }
 
-// 23. Patch workspace setTheme to avoid overwriting cell-specific themes if per-cell theme independence is active
-const wsFiles = [
-  path.join(distDir, 'chunk-UV7POXCJ.js'),
-  path.join(distDir, 'workspace.cjs'),
-];
+// 23. Locate workspace chunk(s) by content signature instead of hardcoded chunk hash
+const wsFiles = files
+  .map((f) => path.join(distDir, f))
+  .filter((wp) => {
+    try {
+      const txt = fs.readFileSync(wp, 'utf8');
+      return txt.includes('this.cellsById.values()') && txt.includes('chart.on("theme:changed"');
+    } catch {
+      return false;
+    }
+  });
 for (const wp of wsFiles) {
-  if (!fs.existsSync(wp)) continue;
   let wContent = fs.readFileSync(wp, 'utf8');
   let wMod = false;
 
@@ -1547,6 +1562,9 @@ for (const wp of wsFiles) {
       'chart.on("theme:changed", ($1) => { if (!this.disableThemeCascade) this.setTheme($1); });'
     );
     wMod = true;
+    matchedHunks.add('ws-theme-cascade');
+  } else if (wContent.includes('!this.disableThemeCascade')) {
+    matchedHunks.add('ws-theme-cascade');
   }
 
   // In ws.setTheme, don't force-overwrite cells if ws.disableThemeCascade is set
@@ -1564,4 +1582,25 @@ for (const wp of wsFiles) {
   }
 }
 
-console.log('[patch-vela] All Vela patches (wicks, drag inversion, right offset preservation, dblclick symbol, drawing star button, standard settings footer, shift magnet toggle, drawing text color, topbar menu stability) applied.');
+const REQUIRED_HUNKS = [
+  '1-wick',
+  '2-agg-wick',
+  '3-shift-scale',
+  '4-reframe',
+  '5-svr',
+  '6-hold-view',
+  '7-def-margins',
+  '8-dblclick',
+  '8b-click',
+  '10-settings-footer',
+  '11-ind-footer',
+  '24-spread-scale',
+  'ws-theme-cascade',
+];
+const missingHunks = REQUIRED_HUNKS.filter((id) => !matchedHunks.has(id));
+if (missingHunks.length > 0) {
+  console.error(`[patch-vela] FATAL: Required patch hunk(s) did not match @luxalgo/vela@${EXPECTED_VERSION}: ${missingHunks.join(', ')}`);
+  process.exit(1);
+}
+
+console.log(`[patch-vela] Applied/verified ${matchedHunks.size} Vela patch hunks successfully.`);

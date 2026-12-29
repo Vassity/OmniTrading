@@ -7,6 +7,8 @@
  * Licensed under the MIT License.
  */
 
+import { isPlainObject, readJsonStorage, writeJsonStorage } from './utils/storage';
+
 export interface OmniPreferences {
   activeBrokerId?: string;
   activeHandle?: string;
@@ -15,22 +17,16 @@ export interface OmniPreferences {
 
 const PREFS_KEY = 'omni.preferences';
 
+function isPrefsObject(value: unknown): value is OmniPreferences {
+  return isPlainObject(value);
+}
+
 export function loadPrefs(): OmniPreferences {
-  try {
-    const raw = localStorage.getItem(PREFS_KEY);
-    if (!raw) return {};
-    return JSON.parse(raw) as OmniPreferences;
-  } catch {
-    return {};
-  }
+  return readJsonStorage<OmniPreferences>(PREFS_KEY, {}, isPrefsObject);
 }
 
 export function savePrefs(prefs: OmniPreferences): void {
-  try {
-    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
-  } catch {
-    /* ignore */
-  }
+  writeJsonStorage(PREFS_KEY, prefs);
 }
 
 export function clearPrefs(): void {

@@ -8,34 +8,17 @@
  * Licensed under the MIT License.
  */
 
-export interface UpdateStatus {
-  updateAvailable: boolean;
-  currentVersion: string;
-  currentCommit: string;
-  latestCommit: string;
-  commitMessage: string;
-  commitDate: string;
-  isGitRepo: boolean;
-  offline?: boolean;
-}
+import * as api from '../api';
+import { escapeHtml } from '../utils/html';
+import { attachModalLifecycle } from './modal';
 
-function escapeHtml(text: string): string {
-  return String(text ?? '').replace(/[&<>"']/g, (c) => {
-    switch (c) {
-      case '&': return '&amp;';
-      case '<': return '&lt;';
-      case '>': return '&gt;';
-      case '"': return '&quot;';
-      default: return '&#39;';
-    }
-  });
+export interface UpdateStatus extends api.UpdateStatusResponse {
+  offline?: boolean;
 }
 
 export async function fetchUpdateStatus(): Promise<UpdateStatus> {
   try {
-    const res = await fetch('/api/system/update-status', { cache: 'no-store' });
-    if (!res.ok) throw new Error('Status failed');
-    return await res.json();
+    return await api.getUpdateStatus();
   } catch {
     return {
       updateAvailable: false,
@@ -50,12 +33,15 @@ export async function fetchUpdateStatus(): Promise<UpdateStatus> {
   }
 }
 
-export function openUpdateModal(preloadedStatus?: UpdateStatus): void {
-  const existing = document.getElementById('omni-update-modal');
-  if (existing) existing.remove();
+function formatCommitDate(raw: string): string {
+  if (!raw) return '';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString();
+}
 
+export function openUpdateModal(preloadedStatus?: UpdateStatus): void {
   const backdrop = document.createElement('div');
-  backdrop.id = 'omni-update-modal';
   backdrop.className = 'ct-overlay omni-modal';
   backdrop.style.cssText = `
     position: fixed;
@@ -88,9 +74,9 @@ export function openUpdateModal(preloadedStatus?: UpdateStatus): void {
         <div style="width:28px;height:28px;border-radius:6px;background:linear-gradient(135deg,#22d3a5,#089981);display:flex;align-items:center;justify-content:center;font-size:15px;color:#0b0e11;font-weight:bold;">
           ⚡
         </div>
-        <div style="font-size:16px;font-weight:700;color:var(--vela-fg-bright, var(--ct-text));letter-spacing:0.2px;">OmniTrading System Updates</div>
+        <h2 id="omni-update-title" style="margin:0;font-size:16px;font-weight:700;color:var(--vela-fg-bright, var(--ct-text));letter-spacing:0.2px;">OmniTrading System Updates</h2>
       </div>
-      <button id="omni-update-close" aria-label="Close update dialog" style="background:none;border:none;color:var(--vela-fg-muted, var(--ct-muted));font-size:20px;cursor:pointer;padding:4px 8px;border-radius:4px;line-height:1;">&times;</button>
+      <button type="button" id="omni-update-close" aria-label="Close update dialog" style="background:none;border:none;color:var(--vela-fg-muted, var(--ct-muted));font-size:20px;cursor:pointer;padding:4px 8px;border-radius:4px;line-height:1;">&times;</button>
     </div>
 
     <div id="omni-update-body" style="padding:22px;display:flex;flex-direction:column;gap:16px;font-size:13px;line-height:1.5;color:var(--vela-fg, var(--ct-text));">
@@ -101,8 +87,8 @@ export function openUpdateModal(preloadedStatus?: UpdateStatus): void {
     </div>
 
     <div style="padding:12px 20px;background:var(--vela-surface, var(--ct-bg));border-top:1px solid var(--vela-border, var(--ct-border));display:flex;justify-content:flex-end;gap:10px;">
-      <button id="omni-update-cancel" style="background:var(--vela-surface-elev, var(--ct-panel));border:1px solid var(--vela-border, var(--ct-border));color:var(--vela-fg, var(--ct-text));padding:7px 16px;border-radius:6px;font-size:13px;font-weight:500;cursor:pointer;">Close</button>
-      <button id="omni-update-action" disabled style="background:var(--vela-accent, #22d3a5);border:none;color:#0b0e11;padding:7px 18px;border-radius:6px;font-size:13px;font-weight:600;cursor:not-allowed;opacity:0.6;display:inline-flex;align-items:center;gap:6px;">
+      <button type="button" id="omni-update-cancel" style="background:var(--vela-surface-elev, var(--ct-panel));border:1px solid var(--vela-border, var(--ct-border));color:var(--vela-fg, var(--ct-text));padding:7px 16px;border-radius:6px;font-size:13px;font-weight:500;cursor:pointer;">Close</button>
+      <button type="button" id="omni-update-action" disabled style="background:var(--vela-accent, #22d3a5);border:none;color:#0b0e11;padding:7px 18px;border-radius:6px;font-size:13px;font-weight:600;cursor:not-allowed;opacity:0.6;display:inline-flex;align-items:center;gap:6px;">
         Check for Updates
       </button>
     </div>
@@ -111,27 +97,30 @@ export function openUpdateModal(preloadedStatus?: UpdateStatus): void {
   backdrop.appendChild(modal);
   document.body.appendChild(backdrop);
 
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      close();
-    }
-  };
-  const close = () => {
-    window.removeEventListener('keydown', onKey);
-    backdrop.remove();
-  };
-  window.addEventListener('keydown', onKey);
+  let disposed = false;
+  let reloadTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const close = attachModalLifecycle({
+    id: 'omni-update-modal',
+    overlay: backdrop,
+    dialog: modal,
+    titleId: 'omni-update-title',
+    onClose: () => {
+      disposed = true;
+      if (reloadTimer !== null) {
+        clearTimeout(reloadTimer);
+        reloadTimer = null;
+      }
+    },
+  });
 
   modal.querySelector('#omni-update-close')?.addEventListener('click', close);
   modal.querySelector('#omni-update-cancel')?.addEventListener('click', close);
-  backdrop.addEventListener('click', (e) => {
-    if (e.target === backdrop) close();
-  });
 
   const renderStatus = (status: UpdateStatus) => {
+    if (disposed) return;
     const bodyEl = modal.querySelector('#omni-update-body');
-    const actionBtn = modal.querySelector('#omni-update-action') as HTMLButtonElement;
+    const actionBtn = modal.querySelector('#omni-update-action') as HTMLButtonElement | null;
     if (!bodyEl || !actionBtn) return;
 
     if (status.offline) {
@@ -165,6 +154,7 @@ export function openUpdateModal(preloadedStatus?: UpdateStatus): void {
       return;
     }
 
+    const formattedDate = formatCommitDate(status.commitDate);
     bodyEl.innerHTML = `
       <div style="display:flex;align-items:flex-start;gap:12px;padding:14px;background:rgba(79,139,255,0.1);border:1px solid rgba(79,139,255,0.3);border-radius:8px;">
         <div style="font-size:24px;">🚀</div>
@@ -181,7 +171,7 @@ export function openUpdateModal(preloadedStatus?: UpdateStatus): void {
         <div style="font-size:13px;color:var(--vela-fg-bright, var(--ct-text));font-weight:500;">
           ${escapeHtml(status.commitMessage || 'Performance enhancements, platform bug fixes, and feature updates.')}
         </div>
-        ${status.commitDate ? `<div style="font-size:11px;color:var(--vela-fg-muted, var(--ct-muted));margin-top:4px;">Published: ${escapeHtml(new Date(status.commitDate).toLocaleString())}</div>` : ''}
+        ${formattedDate ? `<div style="font-size:11px;color:var(--vela-fg-muted, var(--ct-muted));margin-top:4px;">Published: ${escapeHtml(formattedDate)}</div>` : ''}
       </div>
 
       <div style="font-size:12px;color:var(--vela-fg-muted, var(--ct-muted));line-height:1.4;">
@@ -214,19 +204,11 @@ export function openUpdateModal(preloadedStatus?: UpdateStatus): void {
       `;
 
       try {
-        const token = (window as any).__OMNI_SESSION_TOKEN || '';
-        const res = await fetch('/api/system/perform-update', {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            'x-omni-session': token,
-          },
-        });
-        const data = await res.json().catch(() => ({}));
-
-        if (!res.ok || !data.success) {
+        const data = await api.performUpdate();
+        if (!data.success) {
           throw new Error(data.error || 'Update failed');
         }
+        if (disposed) return;
 
         bodyEl.innerHTML = `
           <div style="display:flex;flex-direction:column;align-items:center;gap:12px;padding:16px;text-align:center;">
@@ -240,8 +222,12 @@ export function openUpdateModal(preloadedStatus?: UpdateStatus): void {
           </div>
         `;
 
-        setTimeout(() => window.location.reload(), 2000);
+        reloadTimer = setTimeout(() => {
+          reloadTimer = null;
+          if (!disposed) window.location.reload();
+        }, 2000);
       } catch (err: any) {
+        if (disposed) return;
         bodyEl.innerHTML = `
           <div style="padding:14px;background:rgba(239,68,68,0.1);border:1px solid rgba(239,68,68,0.3);border-radius:8px;color:#ef4444;">
             <strong style="display:block;margin-bottom:4px;">Update Failed:</strong>
@@ -270,7 +256,7 @@ export function openUpdateModal(preloadedStatus?: UpdateStatus): void {
   else void doCheck();
 }
 
-export function initUpdateChecker(toast: (msg: string) => void): void {
+export function initUpdateChecker(toast: (msg: string) => void): () => void {
   const check = async () => {
     const status = await fetchUpdateStatus();
     if (status.updateAvailable) {
@@ -278,8 +264,13 @@ export function initUpdateChecker(toast: (msg: string) => void): void {
     }
   };
 
-  setTimeout(check, 5000);
-  setInterval(check, 30 * 60 * 1000);
+  const initialTimer = setTimeout(() => void check(), 5000);
+  const pollTimer = setInterval(() => void check(), 30 * 60 * 1000);
+
+  return () => {
+    clearTimeout(initialTimer);
+    clearInterval(pollTimer);
+  };
 }
 
 function showUpdateBadge(status: UpdateStatus, toast: (msg: string) => void): void {

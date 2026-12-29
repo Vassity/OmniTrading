@@ -1,5 +1,15 @@
 import { registerSidePanel, registerIcon } from '@luxalgo/vela';
 import type { VelaWorkspace } from '@luxalgo/vela/workspace';
+import { escapeHtml } from './utils/html';
+import { inferPriceDigits, normalizeSymbol } from './utils/symbol';
+import {
+  isPlainObject,
+  readJsonStorage,
+  readStringStorage,
+  writeJsonStorage,
+  writeStringStorage,
+} from './utils/storage';
+import { attachModalLifecycle } from './ui/modal';
 
 const WATCHLIST_STORAGE_KEY = 'omni-watchlist-v1';
 const WATCHLIST_OPTIONS_KEY = 'omni-watchlist-options';
@@ -36,48 +46,86 @@ const DEFAULT_ITEMS: WatchlistItem[] = [
   { id: 'usoil', type: 'symbol', value: 'USOIL' },
 ];
 
+function isWatchlistItemArray(value: unknown): value is WatchlistItem[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (it) =>
+        isPlainObject(it) &&
+        typeof it.id === 'string' &&
+        (it.type === 'symbol' || it.type === 'section') &&
+        typeof it.value === 'string',
+    )
+  );
+}
+
+function makeWatchlistId(prefix: string, seed?: string): string {
+  const suffix =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().slice(0, 8)
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const cleanSeed = seed ? normalizeSymbol(seed).toLowerCase() : '';
+  return cleanSeed ? `${prefix}-${cleanSeed}-${suffix}` : `${prefix}-${suffix}`;
+}
+
 export function getWatchlistItems(): WatchlistItem[] {
-  try {
-    const raw = localStorage.getItem(WATCHLIST_STORAGE_KEY);
-    if (!raw) return DEFAULT_ITEMS;
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length > 0 && typeof parsed[0] === 'string') {
-      return parsed.map((sym: string) => ({
-        id: `sym-${sym}`,
-        type: 'symbol',
-        value: sym.toUpperCase().replace(/[\/\s_-]/g, ''),
-      }));
-    }
-    return parsed;
-  } catch {
-    return DEFAULT_ITEMS;
+  const parsed = readJsonStorage<unknown>(WATCHLIST_STORAGE_KEY, null);
+  if (parsed === null) return [...DEFAULT_ITEMS];
+  if (Array.isArray(parsed) && parsed.every((it) => typeof it === 'string')) {
+    const seen = new Map<string, number>();
+    return (parsed as string[])
+      .map((raw) => normalizeSymbol(raw))
+      .filter(Boolean)
+      .map((sym) => {
+        const count = (seen.get(sym) || 0) + 1;
+        seen.set(sym, count);
+        return {
+          id: count === 1 ? `sym-${sym}` : makeWatchlistId('sym', sym),
+          type: 'symbol' as const,
+          value: sym,
+        };
+      });
   }
+  if (isWatchlistItemArray(parsed)) {
+    return parsed.map((it) => ({
+      ...it,
+      value: it.type === 'symbol' ? normalizeSymbol(it.value) : it.value.trim(),
+    }));
+  }
+  return [...DEFAULT_ITEMS];
 }
 
 export function saveWatchlistItems(items: WatchlistItem[]): void {
-  try {
-    localStorage.setItem(WATCHLIST_STORAGE_KEY, JSON.stringify(items));
-  } catch {
-    /* ignore */
-  }
+  writeJsonStorage(WATCHLIST_STORAGE_KEY, items);
 }
 
 export function getWatchlistOptions(): WatchlistOptions {
-  try {
-    const raw = localStorage.getItem(WATCHLIST_OPTIONS_KEY);
-    if (raw) return { ...DEFAULT_OPTIONS, ...JSON.parse(raw) };
-  } catch {
-    /* ignore */
+  const parsed = readJsonStorage<unknown>(WATCHLIST_OPTIONS_KEY, null);
+  if (isPlainObject(parsed)) {
+    return {
+      showChange: typeof parsed.showChange === 'boolean' ? parsed.showChange : DEFAULT_OPTIONS.showChange,
+      showPrice: typeof parsed.showPrice === 'boolean' ? parsed.showPrice : DEFAULT_OPTIONS.showPrice,
+      abbreviate: typeof parsed.abbreviate === 'boolean' ? parsed.abbreviate : DEFAULT_OPTIONS.abbreviate,
+    };
   }
-  return DEFAULT_OPTIONS;
+  return { ...DEFAULT_OPTIONS };
 }
 
 export function saveWatchlistOptions(options: WatchlistOptions): void {
-  try {
-    localStorage.setItem(WATCHLIST_OPTIONS_KEY, JSON.stringify(options));
-  } catch {
-    /* ignore */
+  writeJsonStorage(WATCHLIST_OPTIONS_KEY, options);
+}
+
+function clampWatchlistWidth(raw: string | number | null): number {
+  const parsed = typeof raw === 'number' ? raw : parseInt(String(raw ?? ''), 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 300;
+  return Math.max(200, Math.min(700, Math.round(parsed)));
+}
+
+function safeCssEscape(value: string): string {
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+    return CSS.escape(value);
   }
+  return value.replace(/["\\]/g, '\\$&');
 }
 
 function formatSymbol(sym: string, abbreviate: boolean): string {
@@ -94,57 +142,82 @@ export class WatchlistManager {
   private options: WatchlistOptions = getWatchlistOptions();
   private priceCache: Map<string, { price: number; change?: number }> = new Map();
   private contextMenuEl: HTMLElement | null = null;
+  private docAbort: AbortController | null = null;
+  private resizerAbort: AbortController | null = null;
+  private resizeRafId: number | null = null;
+  private initialized = false;
 
   constructor(private readonly getWorkspace: () => VelaWorkspace | null) {}
 
   init(): void {
     // Register custom 16x16 line SVG icon matching Vela's native icon geometry
-    registerIcon(
-      'watchlist',
-      '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><line x1="5.5" y1="4" x2="14" y2="4"/><line x1="5.5" y1="8" x2="14" y2="8"/><line x1="5.5" y1="12" x2="14" y2="12"/><circle cx="2" cy="4" r="1" fill="currentColor"/><circle cx="2" cy="8" r="1" fill="currentColor"/><circle cx="2" cy="12" r="1" fill="currentColor"/></svg>'
+    if (!this.initialized) {
+      this.initialized = true;
+      registerIcon(
+        'watchlist',
+        '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><line x1="5.5" y1="4" x2="14" y2="4"/><line x1="5.5" y1="8" x2="14" y2="8"/><line x1="5.5" y1="12" x2="14" y2="12"/><circle cx="2" cy="4" r="1" fill="currentColor"/><circle cx="2" cy="8" r="1" fill="currentColor"/><circle cx="2" cy="12" r="1" fill="currentColor"/></svg>'
+      );
+
+      const savedWidth = clampWatchlistWidth(readStringStorage('omni-watchlist-width', '300'));
+
+      // Register Watchlist as official native Vela docked side panel
+      registerSidePanel({
+        id: 'vela.watchlist',
+        title: 'Watchlist',
+        icon: 'watchlist',
+        order: 15,
+        width: savedWidth,
+        minWidth: 200,
+        maxWidth: 700,
+        resizable: true,
+        placement: 'column',
+        header: 'none',
+        mount: (_ctx, body, header) => {
+          this.mountTo(body, header);
+          return {
+            onChart: () => this.render(),
+            onOpen: () => {
+              this.isOpen = true;
+              this.applyPersistedWidth();
+              this.render();
+            },
+            destroy: () => {
+              this.isOpen = false;
+              this.unmount();
+            },
+          };
+        },
+      });
+    }
+
+    this.docAbort?.abort();
+    const ac = new AbortController();
+    this.docAbort = ac;
+
+    document.addEventListener(
+      'click',
+      (e: MouseEvent) => {
+        this.closeContextMenu();
+        const target = e.target as HTMLElement | null;
+        if (!target?.closest('.vw-opt-dropdown')) {
+          const optMenu = this.dockEl?.querySelector('.vw-opt-menu') as HTMLElement | null;
+          if (optMenu && optMenu.style.display === 'block') {
+            optMenu.style.display = 'none';
+          }
+        }
+      },
+      { signal: ac.signal },
     );
 
-    const savedWidth = Number(localStorage.getItem('omni-watchlist-width')) || 300;
-
-    // Register Watchlist as official native Vela docked side panel
-    registerSidePanel({
-      id: 'vela.watchlist',
-      title: 'Watchlist',
-      icon: 'watchlist',
-      order: 15,
-      width: savedWidth,
-      minWidth: 200,
-      maxWidth: 700,
-      resizable: true,
-      placement: 'column',
-      header: 'none',
-      mount: (_ctx, body, header) => {
-        this.mountTo(body, header);
-        return {
-          onChart: () => this.render(),
-          onOpen: () => {
-            this.isOpen = true;
-            this.applyPersistedWidth();
-            this.render();
-          },
-          destroy: () => {
-            this.isOpen = false;
-            this.unmount();
-          },
-        };
-      },
-    });
-
-    document.addEventListener('click', (e: MouseEvent) => {
-      this.closeContextMenu();
-      const target = e.target as HTMLElement | null;
-      if (!target?.closest('.vw-opt-dropdown')) {
-        const optMenu = this.dockEl?.querySelector('.vw-opt-menu') as HTMLElement | null;
-        if (optMenu && optMenu.style.display === 'block') {
-          optMenu.style.display = 'none';
+    document.addEventListener(
+      'keydown',
+      (e: KeyboardEvent) => {
+        if (e.key === 'Escape') {
+          this.closeContextMenu();
         }
-      }
-    });
+      },
+      { signal: ac.signal },
+    );
   }
 
   mountTo(body: HTMLElement, header: any): void {
@@ -154,13 +227,11 @@ export class WatchlistManager {
     body.classList.add('vw-dock-body');
     body.style.cssText = 'height: 100%; display: flex; flex-direction: column; overflow: hidden; background: var(--vela-surface, #1e293b); font-family: inherit; color: var(--vela-fg-bright, #f8fafc); position: relative;';
     this.applyPersistedWidth();
-    this.setupResizer(body);
     this.render();
   }
 
   private applyPersistedWidth(): void {
-    const saved = localStorage.getItem('omni-watchlist-width');
-    const w = saved ? Math.max(200, Math.min(700, parseInt(saved, 10))) : 300;
+    const w = clampWatchlistWidth(readStringStorage('omni-watchlist-width', '300'));
     const panel = this.dockEl?.closest('.vela-panel') as HTMLElement | null;
     if (panel) {
       panel.style.setProperty('--vela-panel-w', `${w}px`);
@@ -168,8 +239,20 @@ export class WatchlistManager {
     }
   }
 
+  private scheduleResizeEvent(): void {
+    if (this.resizeRafId !== null) return;
+    this.resizeRafId = requestAnimationFrame(() => {
+      this.resizeRafId = null;
+      window.dispatchEvent(new Event('resize'));
+    });
+  }
+
   private setupResizer(body: HTMLElement): void {
-    if (body.querySelector('.vw-resizer')) return;
+    this.resizerAbort?.abort();
+    const ac = new AbortController();
+    this.resizerAbort = ac;
+
+    body.querySelector('.vw-resizer')?.remove();
     const resizer = document.createElement('div');
     resizer.className = 'vw-resizer';
     resizer.title = 'Drag to resize watchlist';
@@ -197,11 +280,11 @@ export class WatchlistManager {
       const panel = body.closest('.vela-panel') as HTMLElement | null;
       if (!panel) return;
       const delta = startX - clientX;
-      const newWidth = Math.max(200, Math.min(700, Math.round(startW + delta)));
+      const newWidth = clampWatchlistWidth(startW + delta);
       panel.style.setProperty('--vela-panel-w', `${newWidth}px`);
       panel.style.width = `${newWidth}px`;
-      localStorage.setItem('omni-watchlist-width', String(newWidth));
-      window.dispatchEvent(new Event('resize'));
+      writeStringStorage('omni-watchlist-width', String(newWidth));
+      this.scheduleResizeEvent();
     };
 
     const onEnd = (pointerId?: number) => {
@@ -216,39 +299,66 @@ export class WatchlistManager {
       window.dispatchEvent(new Event('resize'));
     };
 
-    resizer.addEventListener('pointerdown', (e: PointerEvent) => {
-      if (e.button !== 0) return;
-      onStart(e.clientX, e.pointerId);
-      e.preventDefault();
-      e.stopPropagation();
-    });
+    resizer.addEventListener(
+      'pointerdown',
+      (e: PointerEvent) => {
+        if (e.button !== 0) return;
+        onStart(e.clientX, e.pointerId);
+        e.preventDefault();
+        e.stopPropagation();
+      },
+      { signal: ac.signal },
+    );
 
-    resizer.addEventListener('pointermove', (e: PointerEvent) => {
-      if (!isDragging) return;
-      onMove(e.clientX);
-      e.preventDefault();
-    });
+    resizer.addEventListener(
+      'pointermove',
+      (e: PointerEvent) => {
+        if (!isDragging) return;
+        onMove(e.clientX);
+        e.preventDefault();
+      },
+      { signal: ac.signal },
+    );
 
-    resizer.addEventListener('pointerup', (e: PointerEvent) => onEnd(e.pointerId));
-    resizer.addEventListener('pointercancel', (e: PointerEvent) => onEnd(e.pointerId));
+    resizer.addEventListener('pointerup', (e: PointerEvent) => onEnd(e.pointerId), { signal: ac.signal });
+    resizer.addEventListener('pointercancel', (e: PointerEvent) => onEnd(e.pointerId), { signal: ac.signal });
 
-    // Global window listeners for foolproof drag tracking across canvases
-    const winMove = (e: MouseEvent) => {
-      if (isDragging) onMove(e.clientX);
-    };
-    const winUp = () => {
-      if (isDragging) onEnd();
-    };
-    window.addEventListener('mousemove', winMove, true);
-    window.addEventListener('mouseup', winUp, true);
+    window.addEventListener(
+      'mousemove',
+      (e: MouseEvent) => {
+        if (isDragging) onMove(e.clientX);
+      },
+      { capture: true, signal: ac.signal },
+    );
+    window.addEventListener(
+      'mouseup',
+      () => {
+        if (isDragging) onEnd();
+      },
+      { capture: true, signal: ac.signal },
+    );
+    window.addEventListener('blur', () => onEnd(), { signal: ac.signal });
 
     body.appendChild(resizer);
   }
 
   unmount(): void {
+    this.resizerAbort?.abort();
+    this.resizerAbort = null;
+    if (this.resizeRafId !== null) {
+      cancelAnimationFrame(this.resizeRafId);
+      this.resizeRafId = null;
+    }
+    this.closeContextMenu();
     this.dockEl = null;
     this.headerHandle = null;
     this.isOpen = false;
+  }
+
+  destroy(): void {
+    this.docAbort?.abort();
+    this.docAbort = null;
+    this.unmount();
   }
 
   toggle(): void {
@@ -286,20 +396,89 @@ export class WatchlistManager {
   }
 
   updatePrice(symbol: string, price: number, changePercent?: number): void {
-    const clean = symbol.toUpperCase().replace(/[\/\s_-]/g, '');
-    this.priceCache.set(clean, { price, change: changePercent });
+    const clean = normalizeSymbol(symbol);
+    if (!clean || !Number.isFinite(price) || price <= 0) return;
+    const prev = this.priceCache.get(clean);
+    const nextChange = Number.isFinite(changePercent) ? changePercent : prev?.change;
+    this.priceCache.set(clean, { price, change: nextChange });
 
     if (!this.dockEl || !this.isOpen) return;
-    const row = this.dockEl.querySelector(`.vw-row[data-symbol="${clean}"]`);
+    const row = this.dockEl.querySelector(`.vw-row[data-symbol="${safeCssEscape(clean)}"]`);
     if (row) {
-      const priceEl = row.querySelector('.vcol-price-val');
-      if (priceEl) priceEl.textContent = price.toFixed(price > 100 ? 2 : 5);
-      const chgEl = row.querySelector('.vcol-chg-val');
-      if (chgEl && changePercent !== undefined) {
-        chgEl.textContent = `${changePercent >= 0 ? '+' : ''}${changePercent.toFixed(2)}%`;
-        chgEl.className = `vcol-chg-val ${changePercent >= 0 ? 'bull' : 'bear'}`;
+      const priceEl = row.querySelector('.vcol-price-val') as HTMLElement | null;
+      if (priceEl) priceEl.textContent = price.toFixed(inferPriceDigits(clean, price));
+      const chgEl = row.querySelector('.vcol-chg-val') as HTMLElement | null;
+      if (chgEl && nextChange !== undefined && Number.isFinite(nextChange)) {
+        chgEl.textContent = `${nextChange >= 0 ? '+' : ''}${nextChange.toFixed(2)}%`;
+        chgEl.className = `vcol-chg-val ${nextChange >= 0 ? 'bull' : 'bear'}`;
+        chgEl.style.color = nextChange >= 0 ? '#22d3a5' : '#ef4444';
       }
     }
+  }
+
+  private openTextInputModal(opts: {
+    title: string;
+    label: string;
+    placeholder: string;
+    initialValue?: string;
+    submitLabel: string;
+    onSubmit: (value: string) => void;
+  }): void {
+    const overlay = document.createElement('div');
+    overlay.className = 'ct-overlay omni-modal';
+    overlay.style.cssText =
+      'position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,0.65);display:flex;align-items:center;justify-content:center;padding:16px;';
+
+    const dialog = document.createElement('div');
+    dialog.style.cssText =
+      'width:360px;max-width:94vw;background:var(--vela-surface,#1e293b);border:1px solid var(--vela-border,#334155);border-radius:10px;padding:18px;box-shadow:0 16px 36px rgba(0,0,0,0.5);color:var(--vela-fg-bright,#f8fafc);';
+
+    const titleId = 'vw-prompt-title';
+    const inputId = 'vw-prompt-input';
+    dialog.innerHTML = `
+      <h3 id="${titleId}" style="margin:0 0 12px;font-size:15px;font-weight:600;">${escapeHtml(opts.title)}</h3>
+      <label for="${inputId}" style="display:block;font-size:12px;color:var(--vela-fg-muted,#94a3b8);margin-bottom:6px;">${escapeHtml(opts.label)}</label>
+      <input id="${inputId}" type="text" placeholder="${escapeHtml(opts.placeholder)}" style="width:100%;box-sizing:border-box;padding:8px 10px;border-radius:6px;border:1px solid var(--vela-border,#334155);background:var(--vela-bg,#0f172a);color:inherit;font-size:13px;outline:none;" />
+      <div class="vw-prompt-error" style="min-height:16px;font-size:11px;color:#ef4444;margin-top:6px;"></div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
+        <button type="button" class="vw-prompt-cancel" style="padding:6px 14px;border-radius:6px;border:1px solid var(--vela-border,#334155);background:transparent;color:var(--vela-fg-muted,#94a3b8);cursor:pointer;font-size:12px;">Cancel</button>
+        <button type="button" class="vw-prompt-submit" style="padding:6px 14px;border-radius:6px;border:none;background:var(--vela-accent,#22d3a5);color:#0f172a;font-weight:600;cursor:pointer;font-size:12px;">${escapeHtml(opts.submitLabel)}</button>
+      </div>
+    `;
+    overlay.appendChild(dialog);
+    document.body.appendChild(overlay);
+
+    const input = dialog.querySelector(`#${inputId}`) as HTMLInputElement;
+    const errorEl = dialog.querySelector('.vw-prompt-error') as HTMLElement;
+    input.value = opts.initialValue || '';
+
+    const close = attachModalLifecycle({
+      id: 'vw-text-prompt-modal',
+      overlay,
+      dialog,
+      titleId,
+      initialFocus: input,
+    });
+
+    const commit = () => {
+      const val = input.value.trim();
+      if (!val) {
+        errorEl.textContent = 'Please enter a value.';
+        input.focus();
+        return;
+      }
+      close();
+      opts.onSubmit(val);
+    };
+
+    dialog.querySelector('.vw-prompt-cancel')?.addEventListener('click', close);
+    dialog.querySelector('.vw-prompt-submit')?.addEventListener('click', commit);
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        commit();
+      }
+    });
   }
 
   private closeContextMenu(): void {
@@ -314,10 +493,11 @@ export class WatchlistManager {
 
     const menu = document.createElement('div');
     menu.className = 'vw-context-menu';
+    menu.setAttribute('role', 'menu');
     menu.style.cssText = `
       position: fixed;
-      top: ${e.clientY}px;
-      left: ${Math.min(window.innerWidth - 180, e.clientX)}px;
+      top: ${Math.min(window.innerHeight - 200, Math.max(8, e.clientY))}px;
+      left: ${Math.min(window.innerWidth - 180, Math.max(8, e.clientX))}px;
       z-index: 10000;
       background: var(--vela-surface, #1e293b);
       border: 1px solid var(--vela-border, #334155);
@@ -326,20 +506,21 @@ export class WatchlistManager {
       padding: 4px 0;
       font-size: 13px;
       min-width: 160px;
+      display: flex;
+      flex-direction: column;
     `;
 
     menu.innerHTML = `
-      <div class="vw-ctx-item" data-act="rename" style="padding:7px 14px;cursor:pointer;">✏ Rename</div>
-      ${item.type === 'symbol' ? '<div class="vw-ctx-item" data-act="add-sec" style="padding:7px 14px;cursor:pointer;">+ Add Section Above</div>' : ''}
+      <button type="button" role="menuitem" class="vw-ctx-item" data-act="rename" style="width:100%;text-align:left;background:transparent;border:none;color:inherit;padding:7px 14px;cursor:pointer;font-size:inherit;">✏ Rename</button>
+      ${item.type === 'symbol' ? '<button type="button" role="menuitem" class="vw-ctx-item" data-act="add-sec" style="width:100%;text-align:left;background:transparent;border:none;color:inherit;padding:7px 14px;cursor:pointer;font-size:inherit;">+ Add Section Above</button>' : ''}
       <div class="vw-ctx-divider" style="height:1px;background:var(--vela-border,#334155);margin:4px 0;"></div>
-      <div class="vw-ctx-item" data-act="move-up" style="padding:7px 14px;cursor:pointer;">↑ Move Up</div>
-      <div class="vw-ctx-item" data-act="move-down" style="padding:7px 14px;cursor:pointer;">↓ Move Down</div>
+      <button type="button" role="menuitem" class="vw-ctx-item" data-act="move-up" style="width:100%;text-align:left;background:transparent;border:none;color:inherit;padding:7px 14px;cursor:pointer;font-size:inherit;">↑ Move Up</button>
+      <button type="button" role="menuitem" class="vw-ctx-item" data-act="move-down" style="width:100%;text-align:left;background:transparent;border:none;color:inherit;padding:7px 14px;cursor:pointer;font-size:inherit;">↓ Move Down</button>
       <div class="vw-ctx-divider" style="height:1px;background:var(--vela-border,#334155);margin:4px 0;"></div>
-      <div class="vw-ctx-item danger" data-act="remove" style="padding:7px 14px;cursor:pointer;color:#ef4444;">✕ Remove</div>
+      <button type="button" role="menuitem" class="vw-ctx-item danger" data-act="remove" style="width:100%;text-align:left;background:transparent;border:none;padding:7px 14px;cursor:pointer;color:#ef4444;font-size:inherit;">✕ Remove</button>
     `;
 
-    menu.querySelectorAll('.vw-ctx-item').forEach((it) => {
-      const el = it as HTMLElement;
+    menu.querySelectorAll<HTMLButtonElement>('.vw-ctx-item').forEach((el) => {
       el.addEventListener('mouseenter', () => (el.style.background = 'var(--vela-hover, rgba(255,255,255,0.08))'));
       el.addEventListener('mouseleave', () => (el.style.background = 'transparent'));
       el.addEventListener('click', (ev) => {
@@ -352,41 +533,61 @@ export class WatchlistManager {
 
     document.body.appendChild(menu);
     this.contextMenuEl = menu;
+    (menu.querySelector('.vw-ctx-item') as HTMLButtonElement | null)?.focus();
   }
 
   private handleContextAction(act?: string, item?: WatchlistItem, index = 0): void {
     if (!item) return;
     const items = getWatchlistItems();
+    const liveIdx = items.findIndex((it) => it.id === item.id);
+    const targetIdx = liveIdx >= 0 ? liveIdx : index;
 
     if (act === 'rename') {
-      const promptLabel = item.type === 'section' ? 'Section name:' : 'Symbol name:';
-      const next = prompt(promptLabel, item.value);
-      if (next && next.trim()) {
-        item.value = item.type === 'symbol' ? next.trim().toUpperCase().replace(/[\/\s_-]/g, '') : next.trim();
-        saveWatchlistItems(items);
-        this.render();
-      }
+      this.openTextInputModal({
+        title: item.type === 'section' ? 'Rename Section' : 'Rename Symbol',
+        label: item.type === 'section' ? 'Section name' : 'Symbol ticker',
+        placeholder: item.type === 'section' ? 'e.g. Forex Majors' : 'e.g. EURUSD',
+        initialValue: item.value,
+        submitLabel: 'Save',
+        onSubmit: (next) => {
+          const refreshed = getWatchlistItems();
+          const target = refreshed.find((it) => it.id === item.id);
+          if (!target) return;
+          const clean = target.type === 'symbol' ? normalizeSymbol(next) : next.trim();
+          if (!clean) return;
+          target.value = clean;
+          saveWatchlistItems(refreshed);
+          this.render();
+        },
+      });
     } else if (act === 'add-sec') {
-      const name = prompt('Section name:');
-      if (name && name.trim()) {
-        items.splice(index, 0, {
-          id: `sec-${Date.now()}`,
-          type: 'section',
-          value: name.trim(),
-        });
-        saveWatchlistItems(items);
-        this.render();
-      }
-    } else if (act === 'move-up' && index > 0) {
-      const temp = items[index];
-      items[index] = items[index - 1];
-      items[index - 1] = temp;
+      this.openTextInputModal({
+        title: 'Add Section Above',
+        label: 'Section title',
+        placeholder: 'e.g. Indices, Crypto, Metals',
+        submitLabel: 'Add Section',
+        onSubmit: (name) => {
+          const refreshed = getWatchlistItems();
+          const insertIdx = Math.max(0, Math.min(refreshed.length, targetIdx));
+          refreshed.splice(insertIdx, 0, {
+            id: makeWatchlistId('sec'),
+            type: 'section',
+            value: name.trim(),
+          });
+          saveWatchlistItems(refreshed);
+          this.render();
+        },
+      });
+    } else if (act === 'move-up' && targetIdx > 0) {
+      const temp = items[targetIdx];
+      items[targetIdx] = items[targetIdx - 1];
+      items[targetIdx - 1] = temp;
       saveWatchlistItems(items);
       this.render();
-    } else if (act === 'move-down' && index < items.length - 1) {
-      const temp = items[index];
-      items[index] = items[index + 1];
-      items[index + 1] = temp;
+    } else if (act === 'move-down' && targetIdx >= 0 && targetIdx < items.length - 1) {
+      const temp = items[targetIdx];
+      items[targetIdx] = items[targetIdx + 1];
+      items[targetIdx + 1] = temp;
       saveWatchlistItems(items);
       this.render();
     } else if (act === 'remove') {
@@ -423,20 +624,23 @@ export class WatchlistManager {
               </label>
             </div>
           </div>
-          <button type="button" class="vw-icon-btn vw-close-btn" title="Close Watchlist" style="padding:4px 6px;border-radius:4px;border:none;background:transparent;color:var(--vela-fg-muted,#94a3b8);cursor:pointer;font-size:13px;">✕</button>
+          <button type="button" class="vw-icon-btn vw-close-btn" aria-label="Close Watchlist" title="Close Watchlist" style="padding:4px 6px;border-radius:4px;border:none;background:transparent;color:var(--vela-fg-muted,#94a3b8);cursor:pointer;font-size:13px;">✕</button>
         </div>
       </div>
 
-      <div class="vw-add-row" style="display:flex;gap:6px;padding:8px 14px;border-bottom:1px solid var(--vela-border,#334155);flex:none;">
-        <input type="text" class="vw-input" placeholder="Add symbol (e.g. GBPUSD)" spellcheck="false" style="flex:1;background:var(--vela-bg,#0f172a);border:1px solid var(--vela-border,#334155);border-radius:6px;padding:5px 8px;font-size:12px;color:inherit;outline:none;" />
-        <button type="button" class="vw-add-btn" style="padding:5px 10px;background:var(--vela-accent,#22d3a5);color:#0f172a;font-weight:600;border:none;border-radius:6px;font-size:12px;cursor:pointer;">+ Add</button>
+      <div class="vw-add-row" style="display:flex;flex-direction:column;gap:4px;padding:8px 14px;border-bottom:1px solid var(--vela-border,#334155);flex:none;">
+        <div style="display:flex;gap:6px;">
+          <input type="text" class="vw-input" aria-label="Add symbol ticker" placeholder="Add symbol (e.g. GBPUSD)" spellcheck="false" style="flex:1;background:var(--vela-bg,#0f172a);border:1px solid var(--vela-border,#334155);border-radius:6px;padding:5px 8px;font-size:12px;color:inherit;outline:none;" />
+          <button type="button" class="vw-add-btn" style="padding:5px 10px;background:var(--vela-accent,#22d3a5);color:#0f172a;font-weight:600;border:none;border-radius:6px;font-size:12px;cursor:pointer;">+ Add</button>
+        </div>
+        <div class="vw-add-feedback" style="display:none;font-size:11px;color:#f59e0b;"></div>
       </div>
 
       <div class="vw-col-headers" style="display:flex;align-items:center;padding:6px 14px;font-size:11px;color:var(--vela-fg-muted,#94a3b8);border-bottom:1px solid var(--vela-border,#334155);flex:none;text-transform:uppercase;">
-        <span style="flex:1;">Symbol</span>
-        ${this.options.showPrice ? '<span style="width:65px;text-align:right;">Last</span>' : ''}
-        ${this.options.showChange ? '<span style="width:55px;text-align:right;">Chg %</span>' : ''}
-        <span style="width:24px;"></span>
+        <span style="flex:1;min-width:0;">Symbol</span>
+        ${this.options.showPrice ? '<span style="min-width:74px;text-align:right;">Last</span>' : ''}
+        ${this.options.showChange ? '<span style="min-width:58px;text-align:right;">Chg %</span>' : ''}
+        <span style="width:24px;flex:none;"></span>
       </div>
 
       <div class="vw-list" id="vw-items-container" style="flex:1;overflow-y:auto;overflow-x:hidden;"></div>
@@ -468,36 +672,56 @@ export class WatchlistManager {
     // Add Section button
     const addSecBtn = this.dockEl.querySelector('.vw-add-sec-btn') as HTMLButtonElement;
     addSecBtn.addEventListener('click', () => {
-      const name = prompt('Enter section divider title (e.g. Indices, Crypto, Metals):');
-      if (name && name.trim()) {
-        const items = getWatchlistItems();
-        items.push({
-          id: `sec-${Date.now()}`,
-          type: 'section',
-          value: name.trim(),
-        });
-        saveWatchlistItems(items);
-        this.render();
-      }
+      this.openTextInputModal({
+        title: 'Add Watchlist Section',
+        label: 'Section divider title',
+        placeholder: 'e.g. Indices, Crypto, Metals',
+        submitLabel: 'Add Section',
+        onSubmit: (name) => {
+          const items = getWatchlistItems();
+          items.push({
+            id: makeWatchlistId('sec'),
+            type: 'section',
+            value: name.trim(),
+          });
+          saveWatchlistItems(items);
+          this.render();
+        },
+      });
     });
 
     // Add Symbol
     const addInput = this.dockEl.querySelector('.vw-input') as HTMLInputElement;
     const addBtn = this.dockEl.querySelector('.vw-add-btn') as HTMLButtonElement;
+    const feedbackEl = this.dockEl.querySelector('.vw-add-feedback') as HTMLElement;
+    const showFeedback = (msg: string) => {
+      feedbackEl.textContent = msg;
+      feedbackEl.style.display = 'block';
+    };
     const doAdd = () => {
-      const sym = addInput.value.trim().toUpperCase().replace(/[\/\s_-]/g, '');
-      if (!sym) return;
-      const items = getWatchlistItems();
-      if (!items.some((it) => it.type === 'symbol' && it.value === sym)) {
-        items.push({
-          id: `sym-${sym}`,
-          type: 'symbol',
-          value: sym,
-        });
-        saveWatchlistItems(items);
-        this.render();
+      const sym = normalizeSymbol(addInput.value);
+      if (!sym) {
+        showFeedback('Enter a valid ticker symbol (e.g. EURUSD or BTCUSDT).');
+        return;
       }
+      if (!/^[A-Z0-9]{2,16}$/.test(sym)) {
+        showFeedback('Symbols must be 2–16 letters or digits.');
+        return;
+      }
+      const items = getWatchlistItems();
+      if (items.some((it) => it.type === 'symbol' && it.value === sym)) {
+        showFeedback(`${sym} is already in your watchlist.`);
+        return;
+      }
+      feedbackEl.style.display = 'none';
+      items.push({
+        id: makeWatchlistId('sym', sym),
+        type: 'symbol',
+        value: sym,
+      });
+      saveWatchlistItems(items);
       addInput.value = '';
+      this.render();
     };
 
     addBtn.addEventListener('click', doAdd);
@@ -545,8 +769,9 @@ export class WatchlistManager {
     el.addEventListener('drop', (e: DragEvent) => {
       e.preventDefault();
       el.classList.remove('drag-over-top', 'drag-over-bottom');
-      const fromIdx = this.draggedIndex ?? Number(e.dataTransfer?.getData('text/plain'));
-      if (fromIdx == null || isNaN(fromIdx) || fromIdx === index) return;
+      const rawFrom = e.dataTransfer?.getData('text/plain') || '';
+      const fromIdx = this.draggedIndex ?? (rawFrom.trim() !== '' ? Number(rawFrom) : NaN);
+      if (!Number.isInteger(fromIdx) || fromIdx < 0 || fromIdx === index) return;
 
       const rect = el.getBoundingClientRect();
       const isTop = e.clientY < (rect.top + rect.height / 2);
@@ -587,7 +812,15 @@ export class WatchlistManager {
     container.innerHTML = '';
     const items = getWatchlistItems();
     const ws = this.getWorkspace();
-    const activeSymbol = ws?.active?.symbol?.toUpperCase().replace(/[\/\s_-]/g, '') || '';
+    const activeSymbol = normalizeSymbol(ws?.active?.symbol || '');
+
+    if (items.length === 0) {
+      const empty = document.createElement('div');
+      empty.style.cssText = 'padding:24px 14px;text-align:center;font-size:12px;color:var(--vela-fg-muted,#94a3b8);';
+      empty.textContent = 'No symbols yet. Add one above to track live prices.';
+      container.appendChild(empty);
+      return;
+    }
 
     items.forEach((item, index) => {
       if (item.type === 'section') {
@@ -599,9 +832,9 @@ export class WatchlistManager {
         sec.innerHTML = `
           <div style="display:flex;align-items:center;gap:6px;flex:1;overflow:hidden;">
             <span class="vw-drag-handle" title="Drag to reorder" style="cursor:grab;color:#64748b;font-size:12px;opacity:0.6;user-select:none;">⋮⋮</span>
-            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${item.value}</span>
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(item.value)}</span>
           </div>
-          <span class="vw-sec-more" style="cursor:pointer;font-size:12px;opacity:0.6;padding:0 4px;" title="Section Options">⋮</span>
+          <button type="button" class="vw-sec-more" aria-label="Section options" style="background:transparent;border:none;color:inherit;cursor:pointer;font-size:12px;opacity:0.75;padding:0 4px;" title="Section Options">⋮</button>
         `;
 
         this.attachDragEvents(sec, index, container);
@@ -624,6 +857,9 @@ export class WatchlistManager {
         row.dataset.symbol = sym;
         row.dataset.index = String(index);
         row.draggable = true;
+        row.setAttribute('role', 'button');
+        row.setAttribute('tabindex', '0');
+        row.setAttribute('aria-current', isActive ? 'true' : 'false');
         row.style.cssText = `
           display: flex;
           align-items: center;
@@ -649,23 +885,30 @@ export class WatchlistManager {
           }
         });
 
-        const displaySym = formatSymbol(sym, this.options.abbreviate);
-        const priceStr = cached ? cached.price.toFixed(cached.price > 100 ? 2 : 5) : '—';
+        const displaySym = escapeHtml(formatSymbol(sym, this.options.abbreviate));
+        const priceStr = cached && Number.isFinite(cached.price)
+          ? cached.price.toFixed(inferPriceDigits(sym, cached.price))
+          : '—';
         const chgVal = cached?.change;
-        const chgStr = chgVal !== undefined ? `${chgVal >= 0 ? '+' : ''}${chgVal.toFixed(2)}%` : '—';
-        const chgCls = chgVal !== undefined ? (chgVal >= 0 ? 'color:#22d3a5;' : 'color:#ef4444;') : 'color:var(--vela-fg-muted,#94a3b8);';
+        const chgStr = chgVal !== undefined && Number.isFinite(chgVal)
+          ? `${chgVal >= 0 ? '+' : ''}${chgVal.toFixed(2)}%`
+          : '—';
+        const chgCls = chgVal !== undefined && Number.isFinite(chgVal)
+          ? (chgVal >= 0 ? 'color:#22d3a5;' : 'color:#ef4444;')
+          : 'color:var(--vela-fg-muted,#94a3b8);';
+        const chgState = chgVal !== undefined && Number.isFinite(chgVal)
+          ? (chgVal >= 0 ? 'bull' : 'bear')
+          : '';
 
         row.innerHTML = `
-          <span class="vw-drag-handle" title="Drag to reorder" style="cursor:grab;color:#64748b;font-size:12px;opacity:0.6;padding-right:6px;user-select:none;">⋮⋮</span>
-          <span style="flex:1;font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${displaySym}</span>
-          ${this.options.showPrice ? `<span class="vcol-price-val" style="width:65px;text-align:right;font-variant-numeric:tabular-nums;font-size:12px;">${priceStr}</span>` : ''}
-          ${this.options.showChange ? `<span class="vcol-chg-val" style="width:55px;text-align:right;font-variant-numeric:tabular-nums;font-size:12px;${chgCls}">${chgStr}</span>` : ''}
-          <span class="vcol-del-btn" style="width:24px;text-align:right;color:var(--vela-fg-muted,#94a3b8);opacity:0.6;font-size:12px;cursor:pointer;" title="Options / Remove">⋮</span>
+          <span class="vw-drag-handle" title="Drag to reorder" style="cursor:grab;color:#64748b;font-size:12px;opacity:0.6;padding-right:6px;user-select:none;flex:none;">⋮⋮</span>
+          <span style="flex:1;min-width:0;font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${displaySym}</span>
+          ${this.options.showPrice ? `<span class="vcol-price-val" style="min-width:74px;text-align:right;font-variant-numeric:tabular-nums;font-size:12px;flex:none;">${escapeHtml(priceStr)}</span>` : ''}
+          ${this.options.showChange ? `<span class="vcol-chg-val ${chgState}" style="min-width:58px;text-align:right;font-variant-numeric:tabular-nums;font-size:12px;flex:none;${chgCls}">${escapeHtml(chgStr)}</span>` : ''}
+          <button type="button" class="vcol-del-btn" aria-label="Options for ${displaySym}" style="width:24px;flex:none;text-align:right;background:transparent;border:none;color:var(--vela-fg-muted,#94a3b8);opacity:0.75;font-size:12px;cursor:pointer;padding:0;" title="Options / Remove">⋮</button>
         `;
 
-        row.addEventListener('click', (e) => {
-          const target = e.target as HTMLElement;
-          if (target.closest('.vw-drag-handle, .vcol-del-btn')) return;
+        const activateSymbol = () => {
           const w = this.getWorkspace();
           if (!w) return;
           try {
@@ -674,6 +917,20 @@ export class WatchlistManager {
             /* ignore */
           }
           this.renderList();
+        };
+
+        row.addEventListener('click', (e) => {
+          const target = e.target as HTMLElement;
+          if (target.closest('.vw-drag-handle, .vcol-del-btn')) return;
+          activateSymbol();
+        });
+        row.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            const target = e.target as HTMLElement;
+            if (target.closest('.vcol-del-btn')) return;
+            e.preventDefault();
+            activateSymbol();
+          }
         });
 
         row.querySelector('.vcol-del-btn')?.addEventListener('click', (e) => {

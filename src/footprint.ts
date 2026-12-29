@@ -2,8 +2,10 @@ import {
   registerChartType,
   registerRendererLayer,
   registerIcon,
-  registerWidgetAction,
 } from '@luxalgo/vela';
+import { estimateTickSize as sharedEstimateTickSize } from './utils/symbol';
+import { readJsonStorage, writeJsonStorage, isPlainObject } from './utils/storage';
+import { attachModalLifecycle } from './ui/modal';
 
 export interface FootprintSettings {
   rowSizeTicks: number; // 0 = auto, or 1, 5, 10, 25, 50
@@ -34,22 +36,33 @@ export const DEFAULT_FOOTPRINT_SETTINGS: FootprintSettings = {
 };
 
 const FP_SETTINGS_KEY = 'omni-footprint-settings-v2';
+let cachedFpSettings: FootprintSettings | null = null;
 
 export function getFootprintSettings(): FootprintSettings {
-  try {
-    const raw = localStorage.getItem(FP_SETTINGS_KEY);
-    if (raw) return { ...DEFAULT_FOOTPRINT_SETTINGS, ...JSON.parse(raw) };
-  } catch {}
-  return { ...DEFAULT_FOOTPRINT_SETTINGS };
+  if (cachedFpSettings) return cachedFpSettings;
+  const saved = readJsonStorage<Partial<FootprintSettings>>(
+    FP_SETTINGS_KEY,
+    {},
+    (val): val is Partial<FootprintSettings> => isPlainObject(val),
+  );
+  cachedFpSettings = { ...DEFAULT_FOOTPRINT_SETTINGS, ...saved };
+  return cachedFpSettings;
 }
 
 export function saveFootprintSettings(settings: Partial<FootprintSettings>): FootprintSettings {
   const updated = { ...getFootprintSettings(), ...settings };
-  try {
-    localStorage.setItem(FP_SETTINGS_KEY, JSON.stringify(updated));
-  } catch {}
-  window.dispatchEvent(new CustomEvent('omni:footprint-settings-changed', { detail: updated }));
+  cachedFpSettings = updated;
+  writeJsonStorage(FP_SETTINGS_KEY, updated);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('omni:footprint-settings-changed', { detail: updated }));
+  }
   return updated;
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key === FP_SETTINGS_KEY) cachedFpSettings = null;
+  });
 }
 
 export interface FootprintLevel {
@@ -106,8 +119,11 @@ const FP_SETTINGS_ICON = `<svg viewBox="0 0 16 16" fill="none" stroke="currentCo
  */
 export class FootprintDataManager {
   private static instance: FootprintDataManager | null = null;
-  private barsData = new Map<number, FootprintBar>();
+  private barsData = new Map<string, FootprintBar>();
+  private levelIndex = new Map<string, Map<number, FootprintLevel>>();
+  private lastSettingsKey = '';
   private prevTickPrice = 0;
+  private listenerAbort: AbortController | null = null;
 
   public static getInstance(): FootprintDataManager {
     if (!FootprintDataManager.instance) {
@@ -122,46 +138,52 @@ export class FootprintDataManager {
 
   private listenToLiveTicks(): void {
     if (typeof window === 'undefined') return;
+    this.listenerAbort = new AbortController();
 
-    window.addEventListener('vela:price-tick', ((e: CustomEvent) => {
-      const detail = e.detail;
-      if (!detail) return;
-      const { price, bid, ask, time, volume } = detail;
-      if (!price || !Number.isFinite(price)) return;
+    window.addEventListener(
+      'vela:price-tick',
+      ((e: CustomEvent) => {
+        const detail = e.detail;
+        if (!detail) return;
+        const { symbol, price, bid, ask, time, volume } = detail;
+        if (!price || !Number.isFinite(price)) return;
 
-      const tradeTime = Number(time || Date.now());
-      const isAggressiveBuy = ask > 0 ? price >= ask : price > this.prevTickPrice;
-      const isAggressiveSell = bid > 0 ? price <= bid : price < this.prevTickPrice;
-      this.prevTickPrice = price;
+        const tradeTime = Number(time || Date.now());
+        const isAggressiveBuy = ask > 0 ? price >= ask : price > this.prevTickPrice;
+        const isAggressiveSell = bid > 0 ? price <= bid : price < this.prevTickPrice;
+        this.prevTickPrice = price;
 
-      const tradeVol = Math.max(1, Number(volume) || 1);
-      this.recordLiveTrade(
-        tradeTime,
-        price,
-        isAggressiveBuy ? tradeVol : 0,
-        isAggressiveSell ? tradeVol : 0
-      );
-    }) as EventListener);
+        const tradeVol = Math.max(1, Number(volume) || 1);
+        this.recordLiveTrade(
+          tradeTime,
+          price,
+          isAggressiveBuy ? tradeVol : 0,
+          isAggressiveSell ? tradeVol : 0,
+          String(symbol || 'DEFAULT'),
+        );
+      }) as EventListener,
+      { signal: this.listenerAbort.signal },
+    );
   }
 
-  public recordLiveTrade(time: number, price: number, buyVol: number, sellVol: number): void {
+  public recordLiveTrade(time: number, price: number, buyVol: number, sellVol: number, symbol = 'DEFAULT'): void {
     const bucketTime = Math.floor(time / 60_000) * 60_000;
-    const closestTime = this.barsData.has(bucketTime)
-      ? bucketTime
-      : this.barsData.has(bucketTime - 60_000)
-      ? bucketTime - 60_000
-      : bucketTime;
+    const key = `live:${symbol}:${bucketTime}`;
 
-    let fpBar = this.barsData.get(closestTime);
-    if (!fpBar) {
+    let fpBar = this.barsData.get(key);
+    let idxMap = this.levelIndex.get(key);
+    if (!fpBar || !idxMap) {
       if (this.barsData.size >= 1000) {
         const oldest = this.barsData.keys().next().value;
-        if (oldest !== undefined) this.barsData.delete(oldest);
+        if (oldest !== undefined) {
+          this.barsData.delete(oldest);
+          this.levelIndex.delete(oldest);
+        }
       }
 
       const tickSize = this.estimateTickSize(price);
       fpBar = {
-        time: closestTime,
+        time: bucketTime,
         levels: [],
         pocPrice: price,
         maxLevelVolume: 0,
@@ -180,22 +202,26 @@ export class FootprintDataManager {
           oiChange: 0,
         },
       };
-      this.barsData.set(closestTime, fpBar);
+      idxMap = new Map();
+      this.barsData.set(key, fpBar);
+      this.levelIndex.set(key, idxMap);
     }
 
-    const roundedPrice = Math.round(price / fpBar.tickSize) * fpBar.tickSize;
-    let level = fpBar.levels.find((l) => Math.abs(l.price - roundedPrice) < fpBar!.tickSize * 0.4);
+    const tickIdx = Math.round(price / fpBar.tickSize);
+    let level = idxMap.get(tickIdx);
 
     if (!level) {
       level = {
-        price: roundedPrice,
+        price: tickIdx * fpBar.tickSize,
         bidVolume: 0,
         askVolume: 0,
         totalVolume: 0,
         delta: 0,
       };
-      fpBar.levels.push(level);
-      fpBar.levels.sort((a, b) => a.price - b.price);
+      idxMap.set(tickIdx, level);
+      const insertAt = fpBar.levels.findIndex((l) => l.price > level!.price);
+      if (insertAt === -1) fpBar.levels.push(level);
+      else fpBar.levels.splice(insertAt, 0, level);
     }
 
     level.askVolume += buyVol;
@@ -214,29 +240,37 @@ export class FootprintDataManager {
       fpBar.maxLevelDelta = Math.abs(level.delta);
     }
 
-    // Refresh diagonal imbalances
     this.computeImbalances(fpBar);
 
-    // Update bar stats
     fpBar.stats.volume = fpBar.totalVolume;
     fpBar.stats.delta = fpBar.totalDelta;
     fpBar.stats.deltaPercent = fpBar.totalVolume > 0 ? (fpBar.totalDelta / fpBar.totalVolume) * 100 : 0;
   }
 
-  public getOrCreateBarFootprint(bar: {
-    time: number;
-    open: number;
-    high: number;
-    low: number;
-    close: number;
-    volume?: number;
-  }): FootprintBar {
-    const existing = this.barsData.get(bar.time);
+  public getOrCreateBarFootprint(
+    bar: {
+      time: number;
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+      volume?: number;
+    },
+    symbol = 'DEFAULT',
+  ): FootprintBar {
+    const settings = getFootprintSettings();
+    const settingsKey = `${settings.rowSizeTicks}:${settings.valueAreaPercent}:${settings.imbalanceRatio}`;
+    if (settingsKey !== this.lastSettingsKey) {
+      this.barsData.clear();
+      this.levelIndex.clear();
+      this.lastSettingsKey = settingsKey;
+    }
+
+    const cacheKey = `${symbol}:${bar.time}:${bar.close}`;
+    const existing = this.barsData.get(cacheKey);
     if (existing && existing.levels.length > 0) {
       return existing;
     }
-
-    const settings = getFootprintSettings();
     const baseTick = this.estimateTickSize(bar.close);
     const multiplier = settings.rowSizeTicks > 0 ? settings.rowSizeTicks : 1;
     const tickSize = baseTick * multiplier;
@@ -333,9 +367,12 @@ export class FootprintDataManager {
 
     if (this.barsData.size >= 1000) {
       const oldest = this.barsData.keys().next().value;
-      if (oldest !== undefined) this.barsData.delete(oldest);
+      if (oldest !== undefined) {
+        this.barsData.delete(oldest);
+        this.levelIndex.delete(oldest);
+      }
     }
-    this.barsData.set(bar.time, fpBar);
+    this.barsData.set(cacheKey, fpBar);
     return fpBar;
   }
 
@@ -369,15 +406,17 @@ export class FootprintDataManager {
 
   public clear(): void {
     this.barsData.clear();
+    this.levelIndex.clear();
+  }
+
+  public destroy(): void {
+    this.listenerAbort?.abort();
+    this.listenerAbort = null;
+    this.clear();
   }
 
   public estimateTickSize(price: number): number {
-    if (price >= 10000) return 5.0;
-    if (price >= 1000) return 1.0;
-    if (price >= 100) return 0.1;
-    if (price >= 10) return 0.01;
-    if (price >= 1) return 0.0001;
-    return 0.00001;
+    return sharedEstimateTickSize(price);
   }
 }
 
@@ -389,14 +428,6 @@ class FootprintRendererLayer {
   private canvas: HTMLCanvasElement | null = null;
   private dataManager = FootprintDataManager.getInstance();
   private wasActive = false;
-
-  constructor() {
-    if (typeof window !== 'undefined') {
-      window.addEventListener('omni:footprint-settings-changed', () => {
-        // Redraw will occur on next render pass
-      });
-    }
-  }
 
   public mount(canvas: HTMLCanvasElement): void {
     this.canvas = canvas;
@@ -490,7 +521,21 @@ class FootprintRendererLayer {
 
           if (isPos) {
             ctx.fillRect(x + 0.5, rowTop, barLen, rowH);
-          } else {
+          } else if (settings.cellsShow === 'volume') {
+          const volRatio = lvl.totalVolume / maxVol;
+          const barLen = settings.barLengths === 'profile' ? barW * volRatio : barW;
+          const isBuyDom = lvl.delta >= 0;
+          ctx.fillStyle = this.getAlphaShading(isBuyDom ? '#22c55e' : '#ef4444', volRatio, settings);
+          ctx.fillRect(x - barLen / 2, rowTop, barLen, rowH);
+
+          if (settings.showNumbers && pxPerBar >= 28 && rowH >= 11) {
+            ctx.font = '9px tabular-nums -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+            ctx.textBaseline = 'middle';
+            ctx.textAlign = 'center';
+            ctx.fillStyle = '#ffffff';
+            ctx.fillText(this.formatCompactVol(lvl.totalVolume), x, rowTop + rowH / 2);
+          }
+        } else {
             ctx.fillRect(x - barLen, rowTop, barLen, rowH);
           }
 
@@ -521,6 +566,20 @@ class FootprintRendererLayer {
             ctx.textAlign = 'center';
             ctx.fillStyle = '#ffffff';
             ctx.fillText(String(Math.round(net)), x, rowTop + rowH / 2);
+          }
+        } else if (settings.cellsShow === 'volume') {
+          const volRatio = lvl.totalVolume / maxVol;
+          const barLen = settings.barLengths === 'profile' ? barW * volRatio : barW;
+          const isBuyDom = lvl.delta >= 0;
+          ctx.fillStyle = this.getAlphaShading(isBuyDom ? '#22c55e' : '#ef4444', volRatio, settings);
+          ctx.fillRect(x - barLen / 2, rowTop, barLen, rowH);
+
+          if (settings.showNumbers && pxPerBar >= 28 && rowH >= 11) {
+            ctx.font = '9px tabular-nums -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+            ctx.textBaseline = 'middle';
+            ctx.textAlign = 'center';
+            ctx.fillStyle = '#ffffff';
+            ctx.fillText(this.formatCompactVol(lvl.totalVolume), x, rowTop + rowH / 2);
           }
         } else {
           // Standard Bid x Ask Cluster mode (Image 1, 3, 4 style)
@@ -599,7 +658,9 @@ class FootprintRendererLayer {
     height: number,
     pxPerBar: number
   ): void {
-    const totalW = ctx.canvas.width;
+    const sym = String(args.symbol || 'DEFAULT');
+    const dpr = args.coords.dpr || 1;
+    const totalW = ctx.canvas.width / dpr;
     const headerW = Math.min(100, Math.max(70, totalW * 0.12));
 
     // Panel background & top divider
@@ -616,27 +677,26 @@ class FootprintRendererLayer {
     const rowLabels = ['Volume', 'Delta', 'Delta %', 'Longs liq', 'Shorts liq', 'OI chg'];
     const rowH = (height - 4) / rowLabels.length;
 
-    // Draw row labels on left
-    ctx.font = '10px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-    ctx.textBaseline = 'middle';
-    ctx.textAlign = 'left';
-
-    rowLabels.forEach((label, idx) => {
+    // Alternating stripes across panel
+    rowLabels.forEach((_, idx) => {
       const y = top + 2 + idx * rowH;
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.03)';
-      if (idx % 2 === 0) ctx.fillRect(0, y, totalW, rowH);
-
-      ctx.fillStyle = '#94a3b8';
-      ctx.fillText(label, 8, y + rowH / 2);
+      if (idx % 2 === 0) {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.03)';
+        ctx.fillRect(0, y, totalW, rowH);
+      }
     });
 
-    // Draw values under each bar
+    // Draw values under each bar (clipped clear of left row-header column)
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(headerW, top, Math.max(0, totalW - headerW), height);
+    ctx.clip();
     for (let i = startIdx; i <= endIdx; i++) {
       const bar = args.bars[i];
       if (!bar) continue;
 
       const x = args.coords.logicalToX(i);
-      const fpBar = this.dataManager.getOrCreateBarFootprint(bar);
+      const fpBar = this.dataManager.getOrCreateBarFootprint(bar, sym);
       const stats = fpBar.stats;
 
       const colW = Math.max(16, pxPerBar * 0.92);
@@ -680,6 +740,18 @@ class FootprintRendererLayer {
       ctx.fillStyle = isPosOi ? '#38bdf8' : '#fb923c';
       ctx.fillText((isPosOi ? '+' : '') + this.formatCompactVol(stats.oiChange), x, y6 + rowH / 2);
     }
+    ctx.restore();
+
+    ctx.fillStyle = 'rgba(11, 14, 17, 0.96)';
+    ctx.fillRect(0, top + 1, headerW, height - 1);
+    ctx.font = '10px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    rowLabels.forEach((label, idx) => {
+      const y = top + 2 + idx * rowH;
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillText(label, 8, y + rowH / 2);
+    });
   }
 
   private getAlphaShading(baseColor: string, ratio: number, settings: FootprintSettings): string {
@@ -715,18 +787,14 @@ class FootprintRendererLayer {
  * Interactive Footprint Settings Modal (BackQuant Terminal style).
  */
 export function openFootprintSettingsModal(): void {
-  const existing = document.getElementById('omni-footprint-settings-modal');
-  if (existing) existing.remove();
-
   const settings = getFootprintSettings();
 
   const backdrop = document.createElement('div');
-  backdrop.id = 'omni-footprint-settings-modal';
   backdrop.style.cssText = `
     position: fixed;
     inset: 0;
     z-index: 1000;
-    background: rgba(0, 0, 0, 0.75);
+    background: rgba(0, 0, 0, 0.72);
     backdrop-filter: blur(5px);
     display: flex;
     align-items: center;
@@ -737,29 +805,29 @@ export function openFootprintSettingsModal(): void {
   const modal = document.createElement('div');
   modal.style.cssText = `
     width: 440px;
-    background: #111418;
-    border: 1px solid rgba(255, 255, 255, 0.12);
+    max-width: 94vw;
+    background: var(--vela-surface-elev, var(--ct-panel));
+    border: 1px solid var(--vela-border, var(--ct-border));
     border-radius: 12px;
-    box-shadow: 0 20px 40px rgba(0, 0, 0, 0.85);
+    box-shadow: 0 20px 40px rgba(0, 0, 0, 0.5);
     overflow: hidden;
-    color: #e2e8f0;
+    color: var(--vela-fg, var(--ct-text));
     font-size: 13px;
   `;
 
   modal.innerHTML = `
-    <div style="padding: 14px 18px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); display: flex; justify-content: space-between; align-items: center;">
-      <div style="font-weight: 600; font-size: 15px; display: flex; align-items: center; gap: 8px;">
-        <span style="display: inline-block; width: 14px; height: 14px; color: #22d3a5;">${FOOTPRINT_ICON_SVG}</span>
+    <div style="padding: 14px 18px; border-bottom: 1px solid var(--vela-border, var(--ct-border)); display: flex; justify-content: space-between; align-items: center;">
+      <h2 id="omni-fp-settings-title" style="margin: 0; font-weight: 600; font-size: 15px; color: var(--vela-fg-bright, var(--ct-text)); display: flex; align-items: center; gap: 8px;">
+        <span style="display: inline-block; width: 14px; height: 14px; color: var(--vela-accent, #22d3a5);">${FOOTPRINT_ICON_SVG}</span>
         Footprint Settings
-      </div>
-      <button id="fp-modal-close" style="background: none; border: none; color: #94a3b8; cursor: pointer; font-size: 18px; line-height: 1;">&times;</button>
+      </h2>
+      <button type="button" id="fp-modal-close" aria-label="Close footprint settings" style="background: none; border: none; color: var(--vela-fg-muted, var(--ct-muted)); cursor: pointer; font-size: 18px; line-height: 1;">&times;</button>
     </div>
 
     <div style="padding: 18px; display: flex; flex-direction: column; gap: 14px;">
-      <!-- Row Size -->
-      <div style="display: flex; justify-content: space-between; align-items: center;">
-        <label style="color: #94a3b8;">Row size (ticks)</label>
-        <select id="fp-row-size" style="background: #1a1f26; color: #f8fafc; border: 1px solid #334155; border-radius: 6px; padding: 6px 10px; font-size: 12px; width: 180px;">
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+        <label for="fp-row-size" style="color: var(--vela-fg-muted, var(--ct-muted));">Row size (ticks)</label>
+        <select id="fp-row-size" style="background: var(--vela-surface-sunken, var(--ct-bg)); color: var(--vela-fg-bright, var(--ct-text)); border: 1px solid var(--vela-border, var(--ct-border)); border-radius: 6px; padding: 6px 10px; font-size: 12px; width: 180px;">
           <option value="0" ${settings.rowSizeTicks === 0 ? 'selected' : ''}>Auto (Adaptive)</option>
           <option value="1" ${settings.rowSizeTicks === 1 ? 'selected' : ''}>1 tick</option>
           <option value="5" ${settings.rowSizeTicks === 5 ? 'selected' : ''}>5 ticks</option>
@@ -769,10 +837,9 @@ export function openFootprintSettingsModal(): void {
         </select>
       </div>
 
-      <!-- Cells Show -->
-      <div style="display: flex; justify-content: space-between; align-items: center;">
-        <label style="color: #94a3b8;">Cells show</label>
-        <select id="fp-cells-show" style="background: #1a1f26; color: #f8fafc; border: 1px solid #334155; border-radius: 6px; padding: 6px 10px; font-size: 12px; width: 180px;">
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+        <label for="fp-cells-show" style="color: var(--vela-fg-muted, var(--ct-muted));">Cells show</label>
+        <select id="fp-cells-show" style="background: var(--vela-surface-sunken, var(--ct-bg)); color: var(--vela-fg-bright, var(--ct-text)); border: 1px solid var(--vela-border, var(--ct-border)); border-radius: 6px; padding: 6px 10px; font-size: 12px; width: 180px;">
           <option value="bid_ask" ${settings.cellsShow === 'bid_ask' ? 'selected' : ''}>Bid x Ask volume</option>
           <option value="delta" ${settings.cellsShow === 'delta' ? 'selected' : ''}>Delta profile</option>
           <option value="hyperliquid_net" ${settings.cellsShow === 'hyperliquid_net' ? 'selected' : ''}>Hyperliquid Net Longs</option>
@@ -780,37 +847,33 @@ export function openFootprintSettingsModal(): void {
         </select>
       </div>
 
-      <!-- Bar Lengths -->
-      <div style="display: flex; justify-content: space-between; align-items: center;">
-        <label style="color: #94a3b8;">Bar lengths</label>
-        <select id="fp-bar-lengths" style="background: #1a1f26; color: #f8fafc; border: 1px solid #334155; border-radius: 6px; padding: 6px 10px; font-size: 12px; width: 180px;">
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+        <label for="fp-bar-lengths" style="color: var(--vela-fg-muted, var(--ct-muted));">Bar lengths</label>
+        <select id="fp-bar-lengths" style="background: var(--vela-surface-sunken, var(--ct-bg)); color: var(--vela-fg-bright, var(--ct-text)); border: 1px solid var(--vela-border, var(--ct-border)); border-radius: 6px; padding: 6px 10px; font-size: 12px; width: 180px;">
           <option value="profile" ${settings.barLengths === 'profile' ? 'selected' : ''}>Within each bar (its shape)</option>
           <option value="full" ${settings.barLengths === 'full' ? 'selected' : ''}>Full bar width</option>
         </select>
       </div>
 
-      <!-- Cell Shading -->
-      <div style="display: flex; justify-content: space-between; align-items: center;">
-        <label style="color: #94a3b8;">Cell shading</label>
-        <select id="fp-cell-shading" style="background: #1a1f26; color: #f8fafc; border: 1px solid #334155; border-radius: 6px; padding: 6px 10px; font-size: 12px; width: 180px;">
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+        <label for="fp-cell-shading" style="color: var(--vela-fg-muted, var(--ct-muted));">Cell shading</label>
+        <select id="fp-cell-shading" style="background: var(--vela-surface-sunken, var(--ct-bg)); color: var(--vela-fg-bright, var(--ct-text)); border: 1px solid var(--vela-border, var(--ct-border)); border-radius: 6px; padding: 6px 10px; font-size: 12px; width: 180px;">
           <option value="stepped" ${settings.cellShading === 'stepped' ? 'selected' : ''}>In steps (Sierra Chart)</option>
           <option value="continuous" ${settings.cellShading === 'continuous' ? 'selected' : ''}>Continuous gradient</option>
           <option value="solid" ${settings.cellShading === 'solid' ? 'selected' : ''}>Solid fill</option>
         </select>
       </div>
 
-      <!-- Numbers Checkbox -->
-      <div style="display: flex; justify-content: space-between; align-items: center;">
-        <label style="color: #94a3b8;">Show numbers inside cells</label>
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+        <label for="fp-show-numbers" style="color: var(--vela-fg-muted, var(--ct-muted));">Show numbers inside cells</label>
         <input type="checkbox" id="fp-show-numbers" ${settings.showNumbers ? 'checked' : ''} style="cursor: pointer; accent-color: #22d3a5; width: 16px; height: 16px;" />
       </div>
 
-      <!-- Imbalances Checkbox & Ratio -->
-      <div style="display: flex; justify-content: space-between; align-items: center;">
-        <label style="color: #94a3b8;">Highlight Imbalances (ratio)</label>
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+        <label for="fp-highlight-imbalances" style="color: var(--vela-fg-muted, var(--ct-muted));">Highlight Imbalances (ratio)</label>
         <div style="display: flex; align-items: center; gap: 8px;">
           <input type="checkbox" id="fp-highlight-imbalances" ${settings.highlightImbalances ? 'checked' : ''} style="cursor: pointer; accent-color: #22d3a5; width: 16px; height: 16px;" />
-          <select id="fp-imbalance-ratio" style="background: #1a1f26; color: #f8fafc; border: 1px solid #334155; border-radius: 6px; padding: 4px 8px; font-size: 12px; width: 80px;">
+          <select id="fp-imbalance-ratio" aria-label="Imbalance ratio" style="background: var(--vela-surface-sunken, var(--ct-bg)); color: var(--vela-fg-bright, var(--ct-text)); border: 1px solid var(--vela-border, var(--ct-border)); border-radius: 6px; padding: 4px 8px; font-size: 12px; width: 88px;">
             <option value="2.0" ${settings.imbalanceRatio === 2.0 ? 'selected' : ''}>200%</option>
             <option value="3.0" ${settings.imbalanceRatio === 3.0 ? 'selected' : ''}>300% (3:1)</option>
             <option value="4.0" ${settings.imbalanceRatio === 4.0 ? 'selected' : ''}>400%</option>
@@ -819,33 +882,33 @@ export function openFootprintSettingsModal(): void {
         </div>
       </div>
 
-      <!-- Highlight POC -->
-      <div style="display: flex; justify-content: space-between; align-items: center;">
-        <label style="color: #94a3b8;">Highlight POC (Point of Control)</label>
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+        <label for="fp-highlight-poc" style="color: var(--vela-fg-muted, var(--ct-muted));">Highlight POC (Point of Control)</label>
         <input type="checkbox" id="fp-highlight-poc" ${settings.highlightPoc ? 'checked' : ''} style="cursor: pointer; accent-color: #22d3a5; width: 16px; height: 16px;" />
       </div>
 
-      <!-- Bar Statistics Panel -->
-      <div style="display: flex; justify-content: space-between; align-items: center;">
-        <label style="color: #94a3b8;">Bar statistics table (below chart)</label>
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+        <label for="fp-bar-stats" style="color: var(--vela-fg-muted, var(--ct-muted));">Bar statistics table (below chart)</label>
         <input type="checkbox" id="fp-bar-stats" ${settings.showBarStatistics ? 'checked' : ''} style="cursor: pointer; accent-color: #22d3a5; width: 16px; height: 16px;" />
       </div>
     </div>
 
-    <div style="padding: 12px 18px; border-top: 1px solid rgba(255, 255, 255, 0.08); display: flex; justify-content: flex-end; gap: 10px; background: rgba(0, 0, 0, 0.2);">
-      <button id="fp-reset-btn" style="background: transparent; color: #94a3b8; border: 1px solid #334155; border-radius: 6px; padding: 6px 14px; font-size: 12px; cursor: pointer;">Defaults</button>
-      <button id="fp-done-btn" style="background: #22d3a5; color: #0b0e11; font-weight: 600; border: none; border-radius: 6px; padding: 6px 18px; font-size: 12px; cursor: pointer;">Done</button>
+    <div style="padding: 12px 18px; border-top: 1px solid var(--vela-border, var(--ct-border)); display: flex; justify-content: flex-end; gap: 10px; background: var(--vela-surface, var(--ct-bg));">
+      <button type="button" id="fp-reset-btn" style="background: transparent; color: var(--vela-fg-muted, var(--ct-muted)); border: 1px solid var(--vela-border, var(--ct-border)); border-radius: 6px; padding: 6px 14px; font-size: 12px; cursor: pointer;">Defaults</button>
+      <button type="button" id="fp-done-btn" style="background: var(--vela-accent, #22d3a5); color: #0b0e11; font-weight: 600; border: none; border-radius: 6px; padding: 6px 18px; font-size: 12px; cursor: pointer;">Done</button>
     </div>
   `;
 
   backdrop.appendChild(modal);
   document.body.appendChild(backdrop);
 
-  const close = () => backdrop.remove();
-  modal.querySelector('#fp-modal-close')?.addEventListener('click', close);
-  backdrop.addEventListener('click', (e) => {
-    if (e.target === backdrop) close();
+  const close = attachModalLifecycle({
+    id: 'omni-footprint-settings-modal',
+    overlay: backdrop,
+    dialog: modal,
+    titleId: 'omni-fp-settings-title',
   });
+  modal.querySelector('#fp-modal-close')?.addEventListener('click', close);
 
   const rowSizeSelect = modal.querySelector('#fp-row-size') as HTMLSelectElement;
   const cellsShowSelect = modal.querySelector('#fp-cells-show') as HTMLSelectElement;

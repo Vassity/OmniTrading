@@ -9,19 +9,19 @@
  */
 
 import { BrokerRegistry } from '../brokers/registry';
-import type { Position, BrokerAccount } from '../brokers/types';
+import type { OrderHistoryEntry, Position } from '../brokers/types';
 import type { VelaWorkspace } from '@luxalgo/vela/workspace';
+import { escapeHtml } from '../utils/html';
+import { roundVolumeToStep } from '../utils/symbol';
+import { attachModalLifecycle } from './modal';
 
-function escapeHtml(t: string): string {
-  return String(t || '').replace(/[&<>"']/g, (c) => {
-    switch (c) {
-      case '&': return '&amp;';
-      case '<': return '&lt;';
-      case '>': return '&gt;';
-      case '"': return '&quot;';
-      default: return '&#39;';
-    }
-  });
+function formatMoney(amount: number, currency = 'USD'): string {
+  const prefix =
+    currency === 'EUR' ? '€' : currency === 'GBP' ? '£' : currency === 'USDT' ? 'USDT ' : '$';
+  return `${prefix}${amount.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
 }
 
 export class TradingPanel {
@@ -31,12 +31,19 @@ export class TradingPanel {
   private isExpanded: boolean = true;
   private activeTab: 'positions' | 'history' | 'analytics' = 'positions';
   private positions: Position[] = [];
-  private history: any[] = [];
+  private history: OrderHistoryEntry[] = [];
   private unsubs: Array<() => void> = [];
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private animateTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingRefresh = false;
+  private pendingHistoryRefresh = true;
+  private closeAllConfirming = false;
+  private refreshSeq = 0;
+  private lastStructureKey = '';
   private preferredHeight = 240;
   private isResizing = false;
+  private resizeRaf: number | null = null;
+  private pendingResizeH: number | null = null;
   private startY = 0;
   private startHeight = 240;
 
@@ -165,7 +172,9 @@ export class TradingPanel {
       window.dispatchEvent(new Event('resize'));
     }
     if (animate) {
-      setTimeout(() => {
+      if (this.animateTimer !== null) clearTimeout(this.animateTimer);
+      this.animateTimer = setTimeout(() => {
+        this.animateTimer = null;
         const wsLater = this.getWorkspace();
         if (wsLater) {
           try {
@@ -196,24 +205,39 @@ export class TradingPanel {
 
     window.addEventListener('pointermove', this.onResizerPointerMove);
     window.addEventListener('pointerup', this.onResizerPointerUp);
+    window.addEventListener('pointercancel', this.onResizerPointerUp);
+    window.addEventListener('blur', this.onResizerPointerUp);
   };
 
   private onResizerPointerMove = (e: PointerEvent): void => {
     if (!this.isResizing || !this.panelEl) return;
     const dy = this.startY - e.clientY;
     const maxH = Math.floor(window.innerHeight * 0.85);
-    const newH = Math.min(maxH, Math.max(100, this.startHeight + dy));
-    this.preferredHeight = newH;
-    this.panelEl.style.height = `${newH}px`;
-    this.syncWorkspaceOffset(newH, false);
+    this.pendingResizeH = Math.min(maxH, Math.max(100, this.startHeight + dy));
+    if (this.resizeRaf !== null) return;
+    this.resizeRaf = requestAnimationFrame(() => {
+      this.resizeRaf = null;
+      if (!this.isResizing || !this.panelEl || this.pendingResizeH === null) return;
+      this.preferredHeight = this.pendingResizeH;
+      this.panelEl.style.height = `${this.preferredHeight}px`;
+      this.syncWorkspaceOffset(this.preferredHeight, false);
+    });
   };
 
   private onResizerPointerUp = (): void => {
     if (!this.isResizing) return;
     this.isResizing = false;
+    if (this.resizeRaf !== null) {
+      cancelAnimationFrame(this.resizeRaf);
+      this.resizeRaf = null;
+    }
+    if (this.pendingResizeH !== null) {
+      this.preferredHeight = this.pendingResizeH;
+      this.pendingResizeH = null;
+    }
     if (this.panelEl) {
       this.panelEl.style.transition = 'height 0.2s ease';
-      const grip = this.panelEl.querySelector('.omni-resizer-grip') as HTMLElement;
+      const grip = this.panelEl.querySelector('.omni-resizer-grip') as HTMLElement | null;
       if (grip) {
         grip.style.background = 'var(--vela-border, #334155)';
         grip.style.opacity = '0.7';
@@ -225,25 +249,44 @@ export class TradingPanel {
     document.body.style.userSelect = '';
     window.removeEventListener('pointermove', this.onResizerPointerMove);
     window.removeEventListener('pointerup', this.onResizerPointerUp);
+    window.removeEventListener('pointercancel', this.onResizerPointerUp);
+    window.removeEventListener('blur', this.onResizerPointerUp);
     try {
       localStorage.setItem('omni-trade-panel-height', String(Math.round(this.preferredHeight)));
     } catch {}
   };
 
   private bindEvents(): void {
-    const onThrottledUpdate = () => this.queueRefresh();
-    window.addEventListener('omni:position-change', onThrottledUpdate);
-    window.addEventListener('omni:order-placed', onThrottledUpdate);
-    window.addEventListener('omni:price-tick', onThrottledUpdate);
-    window.addEventListener('vela:price-tick', onThrottledUpdate);
+    const onStructuralChange = () => {
+      this.pendingHistoryRefresh = true;
+      this.queueRefresh();
+    };
+    const onTickUpdate = () => this.queueRefresh();
+    const onWindowResize = () => {
+      const maxH = Math.floor(window.innerHeight * 0.85);
+      if (this.preferredHeight > maxH) {
+        this.preferredHeight = Math.max(100, maxH);
+        if (this.isExpanded && this.panelEl) {
+          this.panelEl.style.height = `${this.preferredHeight}px`;
+          this.syncWorkspaceOffset(this.preferredHeight, false);
+        }
+      }
+    };
 
-    this.unsubs.push(() => window.removeEventListener('omni:position-change', onThrottledUpdate));
-    this.unsubs.push(() => window.removeEventListener('omni:order-placed', onThrottledUpdate));
-    this.unsubs.push(() => window.removeEventListener('omni:price-tick', onThrottledUpdate));
-    this.unsubs.push(() => window.removeEventListener('vela:price-tick', onThrottledUpdate));
+    window.addEventListener('omni:position-change', onStructuralChange);
+    window.addEventListener('omni:order-placed', onStructuralChange);
+    window.addEventListener('omni:price-tick', onTickUpdate);
+    window.addEventListener('vela:price-tick', onTickUpdate);
+    window.addEventListener('resize', onWindowResize);
+
+    this.unsubs.push(() => window.removeEventListener('omni:position-change', onStructuralChange));
+    this.unsubs.push(() => window.removeEventListener('omni:order-placed', onStructuralChange));
+    this.unsubs.push(() => window.removeEventListener('omni:price-tick', onTickUpdate));
+    this.unsubs.push(() => window.removeEventListener('vela:price-tick', onTickUpdate));
+    this.unsubs.push(() => window.removeEventListener('resize', onWindowResize));
 
     const registry = BrokerRegistry.getInstance();
-    const unsubReg = registry.subscribe(() => this.queueRefresh());
+    const unsubReg = registry.subscribe(onStructuralChange);
     this.unsubs.push(unsubReg);
   }
 
@@ -252,23 +295,31 @@ export class TradingPanel {
       this.pendingRefresh = true;
       return;
     }
-    this.refresh();
+    void this.refresh();
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = null;
       if (this.pendingRefresh) {
         this.pendingRefresh = false;
-        this.refresh();
+        void this.refresh();
       }
     }, 250);
   }
 
   public async refresh(): Promise<void> {
+    const seq = ++this.refreshSeq;
     const registry = BrokerRegistry.getInstance();
     try {
-      this.positions = await registry.getPositions();
-      if (this.isExpanded) {
-        this.history = await registry.getOrdersHistory();
+      const nextPositions = await registry.getPositions();
+      const shouldFetchHistory =
+        this.isExpanded && (this.pendingHistoryRefresh || this.activeTab === 'history' || this.activeTab === 'analytics');
+      let nextHistory = this.history;
+      if (shouldFetchHistory) {
+        nextHistory = await registry.getOrdersHistory();
+        this.pendingHistoryRefresh = false;
       }
+      if (seq !== this.refreshSeq) return; // Discard stale response
+      this.positions = nextPositions;
+      this.history = nextHistory;
       this.render();
     } catch {
       /* ignore */
@@ -302,18 +353,20 @@ export class TradingPanel {
     const brokerName = adapter?.name.split('(')[0].trim() || 'Broker';
     const accNum = account?.accountNumber ? `#${account.accountNumber}` : 'Account';
     const env = account?.environment || 'paper';
+    const currency = account?.currency || 'USD';
 
-    // Calculate total unrealized PnL
     let totalUnrealizedPnL = 0;
     for (const p of this.positions) {
       totalUnrealizedPnL += p.unrealizedPnL || 0;
     }
-    const pnlFormatted = `${totalUnrealizedPnL >= 0 ? '+' : ''}$${totalUnrealizedPnL.toFixed(2)}`;
+    const pnlFormatted = `${totalUnrealizedPnL >= 0 ? '+' : '-'}${formatMoney(Math.abs(totalUnrealizedPnL), currency)}`;
     const pnlColor = totalUnrealizedPnL >= 0 ? '#4ade80' : '#f87171';
 
-    const balanceText = account?.balanceFormatted || `$${(account?.balance || 50000).toFixed(2)}`;
-    const equityVal = (account?.balance || 50000) + totalUnrealizedPnL;
-    const equityText = `$${equityVal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    // Use nullish coalescing so a real $0.00 balance is never replaced by $50,000
+    const balanceVal = account?.balance ?? 0;
+    const balanceText = account?.balanceFormatted || formatMoney(balanceVal, currency);
+    const equityVal = balanceVal + totalUnrealizedPnL;
+    const equityText = formatMoney(equityVal, currency);
 
     const posCount = this.positions.length;
     const histCount = this.history.length;
@@ -325,8 +378,14 @@ export class TradingPanel {
       this.resizerEl.style.display = this.isExpanded ? 'flex' : 'none';
     }
 
-    // Fast-path: only when DOM is ALREADY collapsed and updating tick numbers
-    if (!this.isExpanded && !this.contentEl.querySelector('.omni-panel-body')) {
+    const structureKey = `${this.isExpanded}|${this.activeTab}|${brokerName}|${accNum}|${env}|${histCount}|${this.positions.map((p) => `${p.id}:${p.volume}:${p.stopLoss ?? ''}:${p.takeProfit ?? ''}`).join(',')}`;
+
+    // Fast-path: patch KPI numbers and position cells in place (preserves hover, focus, and Close All confirmation!)
+    const canPatchInPlace =
+      this.closeAllConfirming ||
+      (this.lastStructureKey === structureKey &&
+        this.contentEl.querySelector('.omni-panel-unrealized-pnl') !== null);
+    if (canPatchInPlace) {
       const pnlEl = this.contentEl.querySelector('.omni-panel-unrealized-pnl') as HTMLElement | null;
       const eqEl = this.contentEl.querySelector('.omni-panel-equity-val') as HTMLElement | null;
       const balEl = this.contentEl.querySelector('.omni-panel-balance-val') as HTMLElement | null;
@@ -336,22 +395,36 @@ export class TradingPanel {
         eqEl.textContent = equityText;
         eqEl.style.color = pnlColor;
         balEl.textContent = balanceText;
-        return;
       }
+      if (this.isExpanded && this.activeTab === 'positions') {
+        for (const pos of this.positions) {
+          const row = this.contentEl.querySelector(`tr[data-pos-id="${CSS.escape(pos.id)}"]`);
+          if (!row) continue;
+          const curEl = row.querySelector('.omni-pos-cur');
+          const pEl = row.querySelector('.omni-pos-pnl') as HTMLElement | null;
+          if (curEl) curEl.textContent = String(pos.currentPrice);
+          if (pEl) {
+            const p = pos.unrealizedPnL || 0;
+            pEl.textContent = `${p >= 0 ? '+' : '-'}${formatMoney(Math.abs(p), currency)}`;
+            pEl.style.color = p >= 0 ? '#4ade80' : '#f87171';
+          }
+        }
+      }
+      return;
     }
 
+    this.lastStructureKey = structureKey;
     const prevBody = this.contentEl.querySelector('.omni-panel-body') as HTMLElement | null;
     const prevScrollTop = prevBody ? prevBody.scrollTop : 0;
     const prevScrollLeft = prevBody ? prevBody.scrollLeft : 0;
 
     this.contentEl.innerHTML = `
       <!-- Docked Header Bar -->
-      <div class="omni-panel-docked-header" style="height: 38px; min-height: 38px; padding: 0 16px; background: var(--vela-surface, #10151c); border-bottom: ${this.isExpanded ? '1px solid var(--vela-border, #1f2a38)' : 'none'}; display: flex; align-items: center; justify-content: space-between; cursor: ${this.isExpanded ? 'default' : 'pointer'}; gap: 12px;">
+      <div class="omni-panel-docked-header" style="height: 38px; min-height: 38px; padding: 0 16px; background: var(--vela-surface, #10151c); border-bottom: ${this.isExpanded ? '1px solid var(--vela-border, #1f2a38)' : 'none'}; display: flex; align-items: center; justify-content: space-between; cursor: ${this.isExpanded ? 'default' : 'pointer'}; gap: 12px; overflow-x: auto;">
 
         <!-- Left: Title, Tabs -->
-        <div style="display: flex; align-items: center; gap: 12px; min-width: 0;">
-          <!-- Expand/Collapse Button -->
-          <button type="button" class="btn-toggle-expand" title="${this.isExpanded ? 'Collapse Trade Manager' : 'Expand Trade Manager'}" style="background: none; border: none; color: var(--vela-fg-muted, #8b98a5); cursor: pointer; font-size: 12px; padding: 4px 6px; border-radius: 5px; display: flex; align-items: center; gap: 7px; white-space: nowrap;">
+        <div style="display: flex; align-items: center; gap: 12px; min-width: 0; flex-shrink: 0;">
+          <button type="button" class="btn-toggle-expand" aria-expanded="${this.isExpanded ? 'true' : 'false'}" title="${this.isExpanded ? 'Collapse Trade Manager' : 'Expand Trade Manager'}" style="background: none; border: none; color: var(--vela-fg-muted, #8b98a5); cursor: pointer; font-size: 12px; padding: 4px 6px; border-radius: 5px; display: flex; align-items: center; gap: 7px; white-space: nowrap;">
             <span style="display:inline-flex;width:18px;height:18px;border-radius:4px;background:rgba(34,211,165,0.12);color:var(--vela-accent, #22d3a5);align-items:center;justify-content:center;font-size:10px;">${this.isExpanded ? '▾' : '▸'}</span>
             <strong style="color: var(--vela-fg-bright, var(--ct-text)); font-size: 11.5px; letter-spacing: 0.06em;">TRADE MANAGER</strong>
           </button>
@@ -359,14 +432,14 @@ export class TradingPanel {
           ${
             this.isExpanded
               ? `
-            <div style="display: flex; align-items: center; gap: 2px; background: var(--vela-surface-sunken, var(--ct-bg)); padding: 3px; border-radius: 7px; border: 1px solid var(--vela-border, var(--ct-border));">
-              <button type="button" class="tab-btn" data-tab="positions" style="background: ${this.activeTab === 'positions' ? 'rgba(34, 211, 165, 0.16)' : 'transparent'}; color: ${this.activeTab === 'positions' ? 'var(--vela-accent, #22d3a5)' : 'var(--vela-fg-muted, var(--ct-muted))'}; border: ${this.activeTab === 'positions' ? '1px solid rgba(34, 211, 165, 0.35)' : '1px solid transparent'}; border-radius: 5px; padding: 3px 10px; font-size: 11px; font-weight: 700; cursor: pointer; transition: all 0.15s ease; white-space: nowrap;">
+            <div role="tablist" style="display: flex; align-items: center; gap: 2px; background: var(--vela-surface-sunken, var(--ct-bg)); padding: 3px; border-radius: 7px; border: 1px solid var(--vela-border, var(--ct-border));">
+              <button type="button" role="tab" aria-selected="${this.activeTab === 'positions'}" class="tab-btn" data-tab="positions" style="background: ${this.activeTab === 'positions' ? 'rgba(34, 211, 165, 0.16)' : 'transparent'}; color: ${this.activeTab === 'positions' ? 'var(--vela-accent, #22d3a5)' : 'var(--vela-fg-muted, var(--ct-muted))'}; border: ${this.activeTab === 'positions' ? '1px solid rgba(34, 211, 165, 0.35)' : '1px solid transparent'}; border-radius: 5px; padding: 3px 10px; font-size: 11px; font-weight: 700; cursor: pointer; transition: all 0.15s ease; white-space: nowrap;">
                 Positions <span style="opacity:0.8;margin-left:3px;">${posCount}</span>
               </button>
-              <button type="button" class="tab-btn" data-tab="history" style="background: ${this.activeTab === 'history' ? 'rgba(34, 211, 165, 0.16)' : 'transparent'}; color: ${this.activeTab === 'history' ? 'var(--vela-accent, #22d3a5)' : 'var(--vela-fg-muted, var(--ct-muted))'}; border: ${this.activeTab === 'history' ? '1px solid rgba(34, 211, 165, 0.35)' : '1px solid transparent'}; border-radius: 5px; padding: 3px 10px; font-size: 11px; font-weight: 700; cursor: pointer; transition: all 0.15s ease; white-space: nowrap;">
+              <button type="button" role="tab" aria-selected="${this.activeTab === 'history'}" class="tab-btn" data-tab="history" style="background: ${this.activeTab === 'history' ? 'rgba(34, 211, 165, 0.16)' : 'transparent'}; color: ${this.activeTab === 'history' ? 'var(--vela-accent, #22d3a5)' : 'var(--vela-fg-muted, var(--ct-muted))'}; border: ${this.activeTab === 'history' ? '1px solid rgba(34, 211, 165, 0.35)' : '1px solid transparent'}; border-radius: 5px; padding: 3px 10px; font-size: 11px; font-weight: 700; cursor: pointer; transition: all 0.15s ease; white-space: nowrap;">
                 History <span style="opacity:0.8;margin-left:3px;">${histCount}</span>
               </button>
-              <button type="button" class="tab-btn" data-tab="analytics" style="background: ${this.activeTab === 'analytics' ? 'rgba(34, 211, 165, 0.16)' : 'transparent'}; color: ${this.activeTab === 'analytics' ? 'var(--vela-accent, #22d3a5)' : 'var(--vela-fg-muted, var(--ct-muted))'}; border: ${this.activeTab === 'analytics' ? '1px solid rgba(34, 211, 165, 0.35)' : '1px solid transparent'}; border-radius: 5px; padding: 3px 10px; font-size: 11px; font-weight: 700; cursor: pointer; transition: all 0.15s ease; white-space: nowrap;">
+              <button type="button" role="tab" aria-selected="${this.activeTab === 'analytics'}" class="tab-btn" data-tab="analytics" style="background: ${this.activeTab === 'analytics' ? 'rgba(34, 211, 165, 0.16)' : 'transparent'}; color: ${this.activeTab === 'analytics' ? 'var(--vela-accent, #22d3a5)' : 'var(--vela-fg-muted, var(--ct-muted))'}; border: ${this.activeTab === 'analytics' ? '1px solid rgba(34, 211, 165, 0.35)' : '1px solid transparent'}; border-radius: 5px; padding: 3px 10px; font-size: 11px; font-weight: 700; cursor: pointer; transition: all 0.15s ease; white-space: nowrap;">
                 Analytics
               </button>
             </div>
@@ -376,20 +449,20 @@ export class TradingPanel {
         </div>
 
         <!-- Right: Compact Account KPI Strip & Close All -->
-        <div style="display: flex; align-items: center; gap: 10px; white-space: nowrap;">
+        <div style="display: flex; align-items: center; gap: 10px; white-space: nowrap; flex-shrink: 0;">
           <div style="display: flex; align-items: center; gap: 8px; font-size: 11px; background: var(--vela-surface-elev, var(--ct-panel)); padding: 3px 10px; border-radius: 6px; border: 1px solid var(--vela-border, var(--ct-border));">
             <span style="width:6px;height:6px;border-radius:50%;background:${env === 'live' ? '#ef4444' : 'var(--vela-accent, #22d3a5)'};"></span>
             <span style="color: var(--vela-fg-bright, var(--ct-text)); font-weight: 650;">${escapeHtml(brokerName)}</span>
             <span style="color: var(--vela-fg-muted, var(--ct-muted)); font-size: 10.5px;">${escapeHtml(accNum)}</span>
             <span style="background: ${env === 'live' ? 'rgba(239,68,68,0.16)' : 'rgba(34,211,165,0.14)'}; color: ${env === 'live' ? '#ef4444' : 'var(--vela-accent, #22d3a5)'}; font-size: 9px; font-weight: 800; padding: 1px 5px; border-radius: 3px; letter-spacing: 0.04em;">
-              ${env.toUpperCase()}
+              ${escapeHtml(env.toUpperCase())}
             </span>
             <span style="color: var(--vela-border, var(--ct-border));">│</span>
-            <span style="color: var(--vela-fg-muted, var(--ct-muted));">Bal <strong class="omni-panel-balance-val" style="color: var(--vela-fg-bright, var(--ct-text)); font-variant-numeric: tabular-nums;">${balanceText}</strong></span>
+            <span style="color: var(--vela-fg-muted, var(--ct-muted));">Bal <strong class="omni-panel-balance-val" style="color: var(--vela-fg-bright, var(--ct-text)); font-variant-numeric: tabular-nums;">${escapeHtml(balanceText)}</strong></span>
             <span style="color: var(--vela-border, var(--ct-border));">│</span>
-            <span style="color: var(--vela-fg-muted, var(--ct-muted));">Eq <strong class="omni-panel-equity-val" style="color: ${pnlColor}; font-variant-numeric: tabular-nums;">${equityText}</strong></span>
+            <span style="color: var(--vela-fg-muted, var(--ct-muted));">Eq <strong class="omni-panel-equity-val" style="color: ${pnlColor}; font-variant-numeric: tabular-nums;">${escapeHtml(equityText)}</strong></span>
             <span style="color: var(--vela-border, var(--ct-border));">│</span>
-            <span style="color: var(--vela-fg-muted, var(--ct-muted));">PnL <strong class="omni-panel-unrealized-pnl" style="color: ${pnlColor}; font-family: ui-monospace, monospace; font-variant-numeric: tabular-nums;">${pnlFormatted}</strong></span>
+            <span style="color: var(--vela-fg-muted, var(--ct-muted));">PnL <strong class="omni-panel-unrealized-pnl" style="color: ${pnlColor}; font-family: ui-monospace, monospace; font-variant-numeric: tabular-nums;">${escapeHtml(pnlFormatted)}</strong></span>
           </div>
 
           ${
@@ -410,7 +483,7 @@ export class TradingPanel {
       ${
         this.isExpanded
           ? `
-        <div class="omni-panel-body" style="flex: 1; overflow-y: auto; padding: 10px 16px; background: var(--vela-surface-sunken, var(--ct-bg));">
+        <div class="omni-panel-body" style="flex: 1; overflow-y: auto; overflow-x: auto; padding: 10px 16px; background: var(--vela-surface-sunken, var(--ct-bg));">
           ${this.renderActiveTabContent()}
         </div>
       `
@@ -447,6 +520,7 @@ export class TradingPanel {
     const closeAllWrap = this.contentEl.querySelector('.omni-close-all-wrap') as HTMLElement | null;
     closeAllWrap?.querySelector('.btn-close-all')?.addEventListener('click', (e) => {
       e.stopPropagation();
+      this.closeAllConfirming = true;
       closeAllWrap.innerHTML = `
         <span style="font-size:11px;color:#ef4444;margin-right:4px;">Close ${posCount}?</span>
         <button type="button" class="btn-confirm-close-all" style="background:#ef4444;color:#fff;border:none;border-radius:4px;padding:3px 8px;font-size:11px;font-weight:700;cursor:pointer;">Yes</button>
@@ -454,16 +528,24 @@ export class TradingPanel {
       `;
       closeAllWrap.querySelector('.btn-abort-close-all')?.addEventListener('click', (ev) => {
         ev.stopPropagation();
+        this.closeAllConfirming = false;
+        this.lastStructureKey = '';
         this.render();
       });
       closeAllWrap.querySelector('.btn-confirm-close-all')?.addEventListener('click', async (ev) => {
         ev.stopPropagation();
+        const btn = ev.currentTarget as HTMLButtonElement;
+        btn.disabled = true;
         try {
           await registry.closeAllPositions();
           this.toast(`Closed all ${posCount} positions at market.`);
-          this.refresh();
         } catch (err: any) {
           this.toast(`Close all failed: ${err?.message || String(err)}`);
+        } finally {
+          this.closeAllConfirming = false;
+          this.pendingHistoryRefresh = true;
+          this.lastStructureKey = '';
+          void this.refresh();
         }
       });
     });
@@ -502,10 +584,11 @@ export class TradingPanel {
       `;
     }
 
+    const currency = BrokerRegistry.getInstance().getActiveAccount()?.currency || 'USD';
     return `
-      <table style="width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 11.5px; text-align: left;">
+      <table style="width: 100%; min-width: 720px; table-layout: fixed; border-collapse: collapse; font-size: 11.5px; text-align: left;">
         <thead>
-          <tr style="color: var(--vela-fg-muted, var(--ct-muted)); border-bottom: 1px solid var(--vela-border, var(--ct-border)); text-transform: uppercase; font-size: 10px; letter-spacing: 0.06em;">
+          <tr style="color: var(--vela-fg-muted, #94a3b8); border-bottom: 1px solid var(--vela-border, var(--ct-border)); text-transform: uppercase; font-size: 10px; letter-spacing: 0.06em;">
             <th style="width: 12%; padding: 7px 10px;">Symbol</th>
             <th style="width: 8%; padding: 7px 10px;">Side</th>
             <th style="width: 8%; padding: 7px 10px;">Volume</th>
@@ -513,7 +596,7 @@ export class TradingPanel {
             <th style="width: 12%; padding: 7px 10px;">Current Price</th>
             <th style="width: 10%; padding: 7px 10px;">Stop Loss</th>
             <th style="width: 10%; padding: 7px 10px;">Take Profit</th>
-            <th style="width: 12%; padding: 7px 10px;">PnL ($)</th>
+            <th style="width: 12%; padding: 7px 10px;">PnL</th>
             <th style="width: 16%; padding: 7px 10px; text-align: right;">Manage</th>
           </tr>
         </thead>
@@ -524,44 +607,44 @@ export class TradingPanel {
               const sideColor = isBuy ? '#22c55e' : '#ef4444';
               const pnl = pos.unrealizedPnL || 0;
               const pnlColor = pnl >= 0 ? '#4ade80' : '#f87171';
-              const pnlFormatted = `${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}`;
+              const pnlFormatted = `${pnl >= 0 ? '+' : '-'}${formatMoney(Math.abs(pnl), currency)}`;
+              const safeId = escapeHtml(pos.id);
+              const safeSym = escapeHtml(pos.symbol);
+              const safeSl = pos.stopLoss ? escapeHtml(String(pos.stopLoss)) : '';
+              const safeTp = pos.takeProfit ? escapeHtml(String(pos.takeProfit)) : '';
 
               return `
-                <tr style="border-bottom: 1px solid rgba(255,255,255,0.04); transition: background 0.15s ease;" onmouseover="this.style.background='rgba(255,255,255,0.02)'" onmouseout="this.style.background='transparent'">
-                  <td style="padding: 8px 10px; font-weight: 700; color: #f8fafc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(pos.symbol)}</td>
+                <tr class="omni-pos-row" data-pos-id="${safeId}" style="border-bottom: 1px solid rgba(255,255,255,0.04); transition: background 0.15s ease;">
+                  <td style="padding: 8px 10px; font-weight: 700; color: var(--vela-fg-bright, #f8fafc); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${safeSym}</td>
                   <td style="padding: 8px 10px; overflow: hidden; white-space: nowrap;">
                     <span style="background: ${isBuy ? 'rgba(34,197,94,0.15)' : 'rgba(239,68,68,0.15)'}; color: ${sideColor}; font-weight: 800; padding: 2px 6px; border-radius: 4px; font-size: 10px;">
                       ${isBuy ? 'BUY' : 'SELL'}
                     </span>
                   </td>
-                  <td style="padding: 8px 10px; color: #cbd5e1; font-family: monospace; font-variant-numeric: tabular-nums; overflow: hidden; white-space: nowrap;">${pos.volume.toFixed(2)}</td>
-                  <td style="padding: 8px 10px; color: #cbd5e1; font-family: monospace; font-variant-numeric: tabular-nums; overflow: hidden; white-space: nowrap;">${pos.entryPrice}</td>
-                  <td style="padding: 8px 10px; color: var(--vela-accent, #22d3a5); font-family: monospace; font-variant-numeric: tabular-nums; overflow: hidden; white-space: nowrap;">${pos.currentPrice}</td>
-                  <td style="padding: 8px 10px; color: ${pos.stopLoss ? '#f87171' : 'var(--vela-fg-muted, #8b98a5)'}; font-family: monospace; font-variant-numeric: tabular-nums; overflow: hidden; white-space: nowrap;">
-                    ${pos.stopLoss || 'None'}
+                  <td style="padding: 8px 10px; color: var(--vela-fg, #cbd5e1); font-family: monospace; font-variant-numeric: tabular-nums; overflow: hidden; white-space: nowrap;">${escapeHtml(pos.volume)}</td>
+                  <td style="padding: 8px 10px; color: var(--vela-fg, #cbd5e1); font-family: monospace; font-variant-numeric: tabular-nums; overflow: hidden; white-space: nowrap;">${escapeHtml(pos.entryPrice)}</td>
+                  <td class="omni-pos-cur" style="padding: 8px 10px; color: var(--vela-accent, #22d3a5); font-family: monospace; font-variant-numeric: tabular-nums; overflow: hidden; white-space: nowrap;">${escapeHtml(pos.currentPrice)}</td>
+                  <td style="padding: 8px 10px; color: ${pos.stopLoss ? '#f87171' : 'var(--vela-fg-muted, #94a3b8)'}; font-family: monospace; font-variant-numeric: tabular-nums; overflow: hidden; white-space: nowrap;">
+                    ${safeSl || 'None'}
                   </td>
-                  <td style="padding: 8px 10px; color: ${pos.takeProfit ? '#4ade80' : 'var(--vela-fg-muted, #8b98a5)'}; font-family: monospace; font-variant-numeric: tabular-nums; overflow: hidden; white-space: nowrap;">
-                    ${pos.takeProfit || 'None'}
+                  <td style="padding: 8px 10px; color: ${pos.takeProfit ? '#4ade80' : 'var(--vela-fg-muted, #94a3b8)'}; font-family: monospace; font-variant-numeric: tabular-nums; overflow: hidden; white-space: nowrap;">
+                    ${safeTp || 'None'}
                   </td>
-                  <td style="padding: 8px 10px; font-weight: 700; color: ${pnlColor}; font-family: monospace; font-variant-numeric: tabular-nums; font-size: 12px; overflow: hidden; white-space: nowrap;">
-                    ${pnlFormatted}
+                  <td class="omni-pos-pnl" style="padding: 8px 10px; font-weight: 700; color: ${pnlColor}; font-family: monospace; font-variant-numeric: tabular-nums; font-size: 12px; overflow: hidden; white-space: nowrap;">
+                    ${escapeHtml(pnlFormatted)}
                   </td>
                   <td style="padding: 8px 10px; text-align: right; overflow: hidden; white-space: nowrap;">
                     <div style="display: inline-flex; align-items: center; gap: 6px;">
-                      <!-- Break Even Button -->
-                      <button type="button" class="btn-be" data-id="${pos.id}" data-entry="${pos.entryPrice}" title="Set Stop Loss to Entry Price (Break-Even)" style="background: rgba(34, 211, 165, 0.12); border: 1px solid var(--vela-accent, #22d3a5); color: var(--vela-accent, #22d3a5); font-size: 10px; font-weight: 700; padding: 3px 6px; border-radius: 4px; cursor: pointer;">
+                      <button type="button" class="btn-be" data-id="${safeId}" data-entry="${escapeHtml(pos.entryPrice)}" title="Set Stop Loss to Entry Price (Break-Even)" style="background: rgba(34, 211, 165, 0.12); border: 1px solid var(--vela-accent, #22d3a5); color: var(--vela-accent, #22d3a5); font-size: 10px; font-weight: 700; padding: 3px 6px; border-radius: 4px; cursor: pointer;">
                         BE
                       </button>
-                      <!-- Edit SL/TP Button -->
-                      <button type="button" class="btn-edit-sl-tp" data-id="${pos.id}" data-sym="${pos.symbol}" data-sl="${pos.stopLoss || ''}" data-tp="${pos.takeProfit || ''}" title="Edit Stop Loss and Take Profit" style="background: var(--vela-surface-elev, #1a1d24); border: 1px solid var(--vela-border, #263039); color: var(--vela-fg, #cbd5e1); font-size: 10px; font-weight: 600; padding: 3px 6px; border-radius: 4px; cursor: pointer;">
+                      <button type="button" class="btn-edit-sl-tp" data-id="${safeId}" data-sym="${safeSym}" data-sl="${safeSl}" data-tp="${safeTp}" title="Edit Stop Loss and Take Profit" style="background: var(--vela-surface-elev, #1a1d24); border: 1px solid var(--vela-border, #263039); color: var(--vela-fg, #cbd5e1); font-size: 10px; font-weight: 600; padding: 3px 6px; border-radius: 4px; cursor: pointer;">
                         ✏️ SL/TP
                       </button>
-                      <!-- Partial Close (50%) -->
-                      <button type="button" class="btn-partial-close" data-id="${pos.id}" data-vol="${pos.volume}" title="Close 50% of position" style="background: rgba(245, 158, 11, 0.15); border: 1px solid rgba(245, 158, 11, 0.3); color: #fbbf24; font-size: 10px; font-weight: 700; padding: 3px 6px; border-radius: 4px; cursor: pointer;">
+                      <button type="button" class="btn-partial-close" data-id="${safeId}" data-sym="${safeSym}" data-vol="${escapeHtml(pos.volume)}" title="Close 50% of position" style="background: rgba(245, 158, 11, 0.15); border: 1px solid rgba(245, 158, 11, 0.3); color: #fbbf24; font-size: 10px; font-weight: 700; padding: 3px 6px; border-radius: 4px; cursor: pointer;">
                         50%
                       </button>
-                      <!-- Close Full -->
-                      <button type="button" class="btn-close-single" data-id="${pos.id}" title="Close position" style="background: rgba(239, 68, 68, 0.18); border: 1px solid #ef4444; color: #f87171; font-size: 10px; font-weight: 700; padding: 3px 7px; border-radius: 4px; cursor: pointer;">
+                      <button type="button" class="btn-close-single" data-id="${safeId}" aria-label="Close ${safeSym} position" title="Close position" style="background: rgba(239, 68, 68, 0.18); border: 1px solid #ef4444; color: #f87171; font-size: 10px; font-weight: 700; padding: 3px 7px; border-radius: 4px; cursor: pointer;">
                         ✕
                       </button>
                     </div>
@@ -588,10 +671,17 @@ export class TradingPanel {
       `;
     }
 
+    const currency = BrokerRegistry.getInstance().getActiveAccount()?.currency || 'USD';
+    const truncatedNotice =
+      this.history.length > 50
+        ? `<div style="font-size:11px; color:var(--vela-fg-muted, #94a3b8); padding:4px 10px 6px;">Showing latest 50 of ${this.history.length} entries</div>`
+        : '';
+
     return `
-      <table style="width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 11px; text-align: left;">
+      ${truncatedNotice}
+      <table style="width: 100%; min-width: 700px; table-layout: fixed; border-collapse: collapse; font-size: 11px; text-align: left;">
         <thead>
-          <tr style="color: #64748b; border-bottom: 1px solid #1e293b; text-transform: uppercase; font-size: 10px; letter-spacing: 0.5px;">
+          <tr style="color: var(--vela-fg-muted, #94a3b8); border-bottom: 1px solid var(--vela-border, #1e293b); text-transform: uppercase; font-size: 10px; letter-spacing: 0.5px;">
             <th style="width: 11%; padding: 6px 10px;">Time</th>
             <th style="width: 12%; padding: 6px 10px;">Order ID</th>
             <th style="width: 12%; padding: 6px 10px;">Symbol</th>
@@ -611,30 +701,30 @@ export class TradingPanel {
               const isBuy = h.side === 'buy';
               const pnl = h.realizedPnL;
               const hasPnl = typeof pnl === 'number';
-              const pnlColor = hasPnl ? (pnl >= 0 ? '#4ade80' : '#f87171') : '#64748b';
-              const pnlText = hasPnl ? `${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}` : '--';
+              const pnlColor = hasPnl ? (pnl >= 0 ? '#4ade80' : '#f87171') : '#94a3b8';
+              const pnlText = hasPnl ? `${pnl >= 0 ? '+' : '-'}${formatMoney(Math.abs(pnl), currency)}` : '--';
 
-              const orderIdStr = String(h.orderId || h.id || '');
-              const execPrice = h.fillPrice || h.price || 0;
+              const orderIdStr = String(h.orderId || '');
+              const execPrice = h.fillPrice || 0;
 
               return `
                 <tr style="border-bottom: 1px solid rgba(255,255,255,0.03);">
-                  <td style="padding: 6px 10px; color: #94a3b8; font-family: monospace; font-variant-numeric: tabular-nums; overflow: hidden; white-space: nowrap;">${timeStr}</td>
-                  <td style="padding: 6px 10px; color: #64748b; font-family: monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(orderIdStr.slice(-10))}</td>
-                  <td style="padding: 6px 10px; font-weight: 700; color: #f8fafc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(h.symbol)}</td>
+                  <td style="padding: 6px 10px; color: var(--vela-fg-muted, #94a3b8); font-family: monospace; font-variant-numeric: tabular-nums; overflow: hidden; white-space: nowrap;">${escapeHtml(timeStr)}</td>
+                  <td style="padding: 6px 10px; color: var(--vela-fg-muted, #94a3b8); font-family: monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(orderIdStr.slice(-10))}</td>
+                  <td style="padding: 6px 10px; font-weight: 700; color: var(--vela-fg-bright, #f8fafc); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(h.symbol)}</td>
                   <td style="padding: 6px 10px; overflow: hidden; white-space: nowrap;">
-                    <span style="color: ${isBuy ? '#22c55e' : '#ef4444'}; font-weight: 700;">${isBuy ? 'BUY' : 'SELL'}</span>
+                    <span style="color: ${isBuy ? '#22c55e' : '#ef4444'}; font-weight: 700;">${escapeHtml(String(h.side || '').toUpperCase())}</span>
                   </td>
-                  <td style="padding: 6px 10px; color: #94a3b8; overflow: hidden; white-space: nowrap;">${h.action || 'TRADE'}</td>
-                  <td style="padding: 6px 10px; color: #cbd5e1; font-family: monospace; font-variant-numeric: tabular-nums; overflow: hidden; white-space: nowrap;">${Number(h.volume).toFixed(2)}</td>
-                  <td style="padding: 6px 10px; color: var(--vela-accent, #22d3a5); font-family: monospace; font-variant-numeric: tabular-nums; overflow: hidden; white-space: nowrap;">${execPrice}</td>
+                  <td style="padding: 6px 10px; color: var(--vela-fg-muted, #94a3b8); overflow: hidden; white-space: nowrap;">${escapeHtml(h.action || 'TRADE')}</td>
+                  <td style="padding: 6px 10px; color: var(--vela-fg, #cbd5e1); font-family: monospace; font-variant-numeric: tabular-nums; overflow: hidden; white-space: nowrap;">${escapeHtml(h.volume)}</td>
+                  <td style="padding: 6px 10px; color: var(--vela-accent, #22d3a5); font-family: monospace; font-variant-numeric: tabular-nums; overflow: hidden; white-space: nowrap;">${escapeHtml(execPrice)}</td>
                   <td style="padding: 6px 10px; overflow: hidden; white-space: nowrap;">
                     <span style="background: rgba(34,211,165,0.15); color:var(--vela-accent, #22d3a5); font-size:9.5px; padding:1px 5px; border-radius:3px; font-weight:700;">
-                      ${h.status || 'FILLED'}
+                      ${escapeHtml(h.status || 'FILLED')}
                     </span>
                   </td>
                   <td style="padding: 6px 10px; text-align: right; font-weight: 700; color: ${pnlColor}; font-family: monospace; font-variant-numeric: tabular-nums; overflow: hidden; white-space: nowrap;">
-                    ${pnlText}
+                    ${escapeHtml(pnlText)}
                   </td>
                 </tr>
               `;
@@ -646,42 +736,52 @@ export class TradingPanel {
   }
 
   private renderAnalytics(): string {
+    const currency = BrokerRegistry.getInstance().getActiveAccount()?.currency || 'USD';
     const closedTrades = this.history.filter((h) => typeof h.realizedPnL === 'number');
-    const winningTrades = closedTrades.filter((h) => h.realizedPnL > 0);
-    const losingTrades = closedTrades.filter((h) => h.realizedPnL < 0);
-    const winRate = closedTrades.length > 0 ? ((winningTrades.length / closedTrades.length) * 100).toFixed(1) : '0.0';
+    const winningTrades = closedTrades.filter((h) => (h.realizedPnL as number) > 0);
+    const losingTrades = closedTrades.filter((h) => (h.realizedPnL as number) < 0);
+    const decisiveCount = winningTrades.length + losingTrades.length;
+    const winRate = decisiveCount > 0 ? ((winningTrades.length / decisiveCount) * 100).toFixed(1) : '0.0';
 
-    let totalRealized = 0;
-    for (const h of closedTrades) totalRealized += h.realizedPnL;
+    let grossProfit = 0;
+    let grossLoss = 0;
+    for (const h of closedTrades) {
+      const p = h.realizedPnL as number;
+      if (p > 0) grossProfit += p;
+      else if (p < 0) grossLoss += Math.abs(p);
+    }
+    const totalRealized = grossProfit - grossLoss;
+    const profitFactor =
+      grossLoss > 0 ? (grossProfit / grossLoss).toFixed(2) : grossProfit > 0 ? '∞' : '--';
 
     return `
       <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; padding: 10px 0;">
         <div style="background: var(--vela-surface-elev, #1a1d24); border: 1px solid var(--vela-border, #263039); border-radius: 8px; padding: 12px 16px;">
-          <div style="font-size: 11px; color: var(--vela-fg-muted, #8b98a5); font-weight: 600;">WIN RATE</div>
+          <div style="font-size: 11px; color: var(--vela-fg-muted, #94a3b8); font-weight: 600;">WIN RATE</div>
           <div style="font-size: 20px; font-weight: 800; color: var(--vela-accent, #22d3a5); margin-top: 4px;">${winRate}%</div>
-          <div style="font-size: 11px; color: var(--vela-fg-muted, #8b98a5); margin-top: 2px;">${winningTrades.length} won / ${closedTrades.length} closed</div>
+          <div style="font-size: 11px; color: var(--vela-fg-muted, #94a3b8); margin-top: 2px;">${winningTrades.length}W / ${losingTrades.length}L (${closedTrades.length} closed)</div>
         </div>
 
         <div style="background: var(--vela-surface-elev, #1a1d24); border: 1px solid var(--vela-border, #263039); border-radius: 8px; padding: 12px 16px;">
-          <div style="font-size: 11px; color: var(--vela-fg-muted, #8b98a5); font-weight: 600;">NET REALIZED PNL</div>
+          <div style="font-size: 11px; color: var(--vela-fg-muted, #94a3b8); font-weight: 600;">NET REALIZED PNL</div>
           <div style="font-size: 20px; font-weight: 800; color: ${totalRealized >= 0 ? '#4ade80' : '#f87171'}; margin-top: 4px;">
-            ${totalRealized >= 0 ? '+' : ''}$${totalRealized.toFixed(2)}
+            ${totalRealized >= 0 ? '+' : '-'}${escapeHtml(formatMoney(Math.abs(totalRealized), currency))}
           </div>
-          <div style="font-size: 11px; color: var(--vela-fg-muted, #8b98a5); margin-top: 2px;">Cumulative profits</div>
+          <div style="font-size: 11px; color: var(--vela-fg-muted, #94a3b8); margin-top: 2px;">Cumulative profits</div>
         </div>
 
         <div style="background: var(--vela-surface-elev, #1a1d24); border: 1px solid var(--vela-border, #263039); border-radius: 8px; padding: 12px 16px;">
-          <div style="font-size: 11px; color: var(--vela-fg-muted, #8b98a5); font-weight: 600;">OPEN TRADES COUNT</div>
+          <div style="font-size: 11px; color: var(--vela-fg-muted, #94a3b8); font-weight: 600;">OPEN TRADES COUNT</div>
           <div style="font-size: 20px; font-weight: 800; color: var(--vela-fg-bright, #f8fafc); margin-top: 4px;">${this.positions.length}</div>
-          <div style="font-size: 11px; color: var(--vela-fg-muted, #8b98a5); margin-top: 2px;">Active in market</div>
+          <div style="font-size: 11px; color: var(--vela-fg-muted, #94a3b8); margin-top: 2px;">Active in market</div>
         </div>
 
         <div style="background: var(--vela-surface-elev, #1a1d24); border: 1px solid var(--vela-border, #263039); border-radius: 8px; padding: 12px 16px;">
-          <div style="font-size: 11px; color: var(--vela-fg-muted, #8b98a5); font-weight: 600;">PROFIT FACTOR</div>
+          <div style="font-size: 11px; color: var(--vela-fg-muted, #94a3b8); font-weight: 600;">PROFIT FACTOR</div>
           <div style="font-size: 20px; font-weight: 800; color: var(--vela-accent, #22d3a5); margin-top: 4px;">
-            ${winningTrades.length > 0 && losingTrades.length > 0 ? (winningTrades.length / losingTrades.length).toFixed(2) : '--'}
+            ${profitFactor}
           </div>
-          <div style="font-size: 11px; color: var(--vela-fg-muted, #8b98a5); margin-top: 2px;">Wins to Losses ratio</div>
+          <div style="font-size: 11px; color: var(--vela-fg-muted, #94a3b8); margin-top: 2px;">Gross Profit / Gross Loss</div>
         </div>
       </div>
     `;
@@ -692,16 +792,19 @@ export class TradingPanel {
     const registry = BrokerRegistry.getInstance();
 
     // 1. Break-Even Button
-    this.panelEl.querySelectorAll('.btn-be').forEach((btn) => {
+    this.panelEl.querySelectorAll<HTMLButtonElement>('.btn-be').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const id = btn.getAttribute('data-id');
         const entry = parseFloat(btn.getAttribute('data-entry') || '0');
-        if (id && entry > 0) {
+        if (id && Number.isFinite(entry) && entry > 0) {
+          btn.disabled = true;
           try {
             await registry.modifyPosition({ positionId: id, stopLoss: entry });
             this.toast(`🛡️ Position moved to Break-Even (SL: ${entry})`);
-            this.refresh();
+            this.pendingHistoryRefresh = true;
+            void this.refresh();
           } catch (err: any) {
+            btn.disabled = false;
             this.toast(`❌ Break-Even failed: ${err.message}`);
           }
         }
@@ -709,33 +812,46 @@ export class TradingPanel {
     });
 
     // 2. Close Single Position
-    this.panelEl.querySelectorAll('.btn-close-single').forEach((btn) => {
+    this.panelEl.querySelectorAll<HTMLButtonElement>('.btn-close-single').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const id = btn.getAttribute('data-id');
         if (id) {
+          btn.disabled = true;
           try {
             await registry.closePosition(id);
             this.toast('✅ Position closed at market price.');
-            this.refresh();
+            this.pendingHistoryRefresh = true;
+            void this.refresh();
           } catch (err: any) {
+            btn.disabled = false;
             this.toast(`❌ Close failed: ${err.message}`);
           }
         }
       });
     });
 
-    // 3. Partial Close (50%)
-    this.panelEl.querySelectorAll('.btn-partial-close').forEach((btn) => {
+    // 3. Partial Close (50%) using symbol stepVolume / minVolume
+    this.panelEl.querySelectorAll<HTMLButtonElement>('.btn-partial-close').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const id = btn.getAttribute('data-id');
+        const sym = btn.getAttribute('data-sym') || '';
         const vol = parseFloat(btn.getAttribute('data-vol') || '0');
-        if (id && vol > 0) {
-          const halfVol = Number((vol / 2).toFixed(2));
+        if (id && Number.isFinite(vol) && vol > 0) {
+          btn.disabled = true;
           try {
+            const spec = await registry.getActiveAdapter().getSymbolSpec(sym);
+            const halfVol = roundVolumeToStep(vol / 2, spec.stepVolume, 0, vol);
+            if (halfVol < spec.minVolume || halfVol >= vol) {
+              btn.disabled = false;
+              this.toast(`⚠️ Volume ${vol} is too small to split by 50% (min ${spec.minVolume}).`);
+              return;
+            }
             await registry.closePosition(id, halfVol);
-            this.toast(`✅ Closed 50% (${halfVol} lots) of position.`);
-            this.refresh();
+            this.toast(`✅ Closed 50% (${halfVol}) of position.`);
+            this.pendingHistoryRefresh = true;
+            void this.refresh();
           } catch (err: any) {
+            btn.disabled = false;
             this.toast(`❌ Partial close failed: ${err.message}`);
           }
         }
@@ -757,69 +873,103 @@ export class TradingPanel {
   }
 
   private openEditPositionModal(positionId: string, symbol: string, currentSl: string, currentTp: string): void {
-    const existing = document.getElementById('omni-edit-pos-modal');
-    if (existing) existing.remove();
-
     const modal = document.createElement('div');
-    modal.id = 'omni-edit-pos-modal';
     modal.className = 'ct-overlay';
     modal.style.zIndex = '1000';
 
-    modal.innerHTML = `
-      <div class="ct-card" style="max-width: 400px; padding: 22px; background: var(--vela-surface-elev, #1a1d24); border: 1px solid var(--vela-border, #263039); border-radius: 12px; box-shadow: 0 25px 60px rgba(0,0,0,0.85); font-family: system-ui, sans-serif;">
+    const card = document.createElement('div');
+    card.className = 'ct-card';
+    card.style.cssText =
+      'max-width: 400px; padding: 22px; background: var(--vela-surface-elev, #1a1d24); border: 1px solid var(--vela-border, #263039); border-radius: 12px; box-shadow: 0 25px 60px rgba(0,0,0,0.65); font-family: system-ui, sans-serif;';
+
+    card.innerHTML = `
         <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--vela-border, #263039); padding-bottom: 12px;">
-          <h3 style="margin: 0; font-size: 16px; color: var(--vela-fg-bright, #f8fafc); font-weight: 700;">Manage Trade: ${escapeHtml(symbol)}</h3>
-          <button type="button" class="btn-cancel" style="background:none; border:none; color:var(--vela-fg-muted, #8b98a5); font-size:18px; cursor:pointer;">✕</button>
+          <h3 id="omni-edit-pos-title" style="margin: 0; font-size: 16px; color: var(--vela-fg-bright, #f8fafc); font-weight: 700;">Manage Trade: ${escapeHtml(symbol)}</h3>
+          <button type="button" class="btn-cancel" aria-label="Close dialog" style="background:none; border:none; color:var(--vela-fg-muted, #94a3b8); font-size:18px; cursor:pointer;">✕</button>
         </div>
 
         <form class="edit-pos-form" style="display: flex; flex-direction: column; gap: 14px; margin-top: 16px;">
           <div style="display: flex; flex-direction: column; gap: 4px;">
-            <label style="font-size: 12px; color: #f87171; font-weight: 600;">Stop Loss (SL Price)</label>
-            <input type="number" step="any" name="sl" value="${escapeHtml(currentSl)}" placeholder="Leave empty for None" style="padding: 8px 12px; background: var(--vela-surface-sunken, #0b0e11); border: 1px solid var(--vela-border, #263039); border-radius: 6px; color: var(--vela-fg-bright, #f8fafc); font-size: 13px;" />
+            <label for="omni-edit-pos-sl" style="font-size: 12px; color: #f87171; font-weight: 600;">Stop Loss (SL Price)</label>
+            <input id="omni-edit-pos-sl" type="number" step="any" min="0" name="sl" value="${escapeHtml(currentSl)}" placeholder="Leave empty for None" style="padding: 8px 12px; background: var(--vela-surface-sunken, #0b0e11); border: 1px solid var(--vela-border, #263039); border-radius: 6px; color: var(--vela-fg-bright, #f8fafc); font-size: 13px;" />
           </div>
 
           <div style="display: flex; flex-direction: column; gap: 4px;">
-            <label style="font-size: 12px; color: #4ade80; font-weight: 600;">Take Profit (TP Price)</label>
-            <input type="number" step="any" name="tp" value="${escapeHtml(currentTp)}" placeholder="Leave empty for None" style="padding: 8px 12px; background: var(--vela-surface-sunken, #0b0e11); border: 1px solid var(--vela-border, #263039); border-radius: 6px; color: var(--vela-fg-bright, #f8fafc); font-size: 13px;" />
+            <label for="omni-edit-pos-tp" style="font-size: 12px; color: #4ade80; font-weight: 600;">Take Profit (TP Price)</label>
+            <input id="omni-edit-pos-tp" type="number" step="any" min="0" name="tp" value="${escapeHtml(currentTp)}" placeholder="Leave empty for None" style="padding: 8px 12px; background: var(--vela-surface-sunken, #0b0e11); border: 1px solid var(--vela-border, #263039); border-radius: 6px; color: var(--vela-fg-bright, #f8fafc); font-size: 13px;" />
           </div>
 
-          <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 10px;">
+          <div class="edit-pos-error" role="alert" style="font-size: 11px; color: #ef4444; min-height: 0;"></div>
+
+          <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 6px;">
             <button type="button" class="btn-cancel" style="background: var(--vela-surface, #12161c); border: 1px solid var(--vela-border, #263039); color: var(--vela-fg, #cbd5e1); padding: 8px 14px; border-radius: 6px; font-size: 12px; font-weight: 600; cursor: pointer;">Cancel</button>
             <button type="submit" style="background: var(--vela-accent, #22d3a5); color: #0b0e11; border: none; padding: 8px 18px; border-radius: 6px; font-size: 12px; font-weight: 700; cursor: pointer;">Save Protection</button>
           </div>
         </form>
-      </div>
     `;
 
+    modal.appendChild(card);
     document.body.appendChild(modal);
 
-    const closeModal = () => modal.remove();
-    modal.querySelectorAll('.btn-cancel').forEach((b) => b.addEventListener('click', closeModal));
+    const closeModal = attachModalLifecycle({
+      id: 'omni-edit-pos-modal',
+      overlay: modal,
+      dialog: card,
+      titleId: 'omni-edit-pos-title',
+    });
 
-    const form = modal.querySelector('.edit-pos-form') as HTMLFormElement;
+    card.querySelectorAll('.btn-cancel').forEach((b) => b.addEventListener('click', closeModal));
+
+    const form = card.querySelector('.edit-pos-form') as HTMLFormElement;
+    const errEl = card.querySelector('.edit-pos-error') as HTMLElement;
     form?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const fd = new FormData(form);
-      const slVal = fd.get('sl') ? parseFloat(fd.get('sl') as string) : undefined;
-      const tpVal = fd.get('tp') ? parseFloat(fd.get('tp') as string) : undefined;
+      const rawSl = String(fd.get('sl') ?? '').trim();
+      const rawTp = String(fd.get('tp') ?? '').trim();
+      const slVal = rawSl ? parseFloat(rawSl) : undefined;
+      const tpVal = rawTp ? parseFloat(rawTp) : undefined;
+
+      if (slVal !== undefined && (!Number.isFinite(slVal) || slVal <= 0)) {
+        errEl.textContent = 'Stop Loss must be a positive number.';
+        return;
+      }
+      if (tpVal !== undefined && (!Number.isFinite(tpVal) || tpVal <= 0)) {
+        errEl.textContent = 'Take Profit must be a positive number.';
+        return;
+      }
+      errEl.textContent = '';
 
       try {
         const registry = BrokerRegistry.getInstance();
         await registry.modifyPosition({
           positionId,
-          stopLoss: isNaN(slVal as any) ? undefined : slVal,
-          takeProfit: isNaN(tpVal as any) ? undefined : tpVal,
+          stopLoss: slVal,
+          takeProfit: tpVal,
         });
         this.toast(`✅ Updated protection for ${symbol}`);
         closeModal();
-        this.refresh();
+        void this.refresh();
       } catch (err: any) {
-        this.toast(`Failed to update position: ${err?.message || String(err)}`);
+        errEl.textContent = `Failed to update position: ${err?.message || String(err)}`;
       }
     });
   }
 
   public destroy(): void {
+    this.onResizerPointerUp();
+    if (this.refreshTimer !== null) {
+      clearTimeout(this.refreshTimer);
+      this.refreshTimer = null;
+    }
+    if (this.animateTimer !== null) {
+      clearTimeout(this.animateTimer);
+      this.animateTimer = null;
+    }
+    if (this.resizeRaf !== null) {
+      cancelAnimationFrame(this.resizeRaf);
+      this.resizeRaf = null;
+    }
     if (this.panelEl) {
       this.panelEl.remove();
       this.panelEl = null;

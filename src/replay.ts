@@ -24,9 +24,11 @@ export class ReplayManager {
   private jumpBtn: HTMLButtonElement | null = null;
   private speedBtn: HTMLButtonElement | null = null;
   private speedMenu: HTMLElement | null = null;
+  private speedMenuAbort: AbortController | null = null;
+  private speedMenuTimer: ReturnType<typeof setTimeout> | null = null;
+  private keyAbort = new AbortController();
   private jumpCleanups: Array<() => void> = [];
   private lastHoveredTime: number | null = null;
-  private lastHoveredCell: any = null;
   private jumpExecuted = false;
   private unsubs: Array<() => void> = [];
 
@@ -81,10 +83,25 @@ export class ReplayManager {
 
     this.toolbarEl?.remove();
     this.toolbarEl = null;
-    this.speedMenu?.remove();
-    this.speedMenu = null;
+    this.closeSpeedMenu();
 
     this.highlightTopbarButton(false);
+  }
+
+  public destroy(): void {
+    this.close();
+    this.keyAbort.abort();
+  }
+
+  private closeSpeedMenu(): void {
+    if (this.speedMenuTimer !== null) {
+      clearTimeout(this.speedMenuTimer);
+      this.speedMenuTimer = null;
+    }
+    this.speedMenuAbort?.abort();
+    this.speedMenuAbort = null;
+    this.speedMenu?.remove();
+    this.speedMenu = null;
   }
 
   private highlightTopbarButton(on: boolean): void {
@@ -113,11 +130,12 @@ export class ReplayManager {
       align-items: center;
       gap: 4px;
       padding: 4px 8px;
-      background: rgba(15, 23, 42, 0.94);
+      background: var(--vela-surface, rgba(15, 23, 42, 0.94));
       backdrop-filter: blur(12px);
-      border: 1px solid rgba(56, 189, 248, 0.35);
+      border: 1px solid var(--vela-border, rgba(56, 189, 248, 0.35));
       border-radius: 20px;
-      box-shadow: 0 8px 30px rgba(0, 0, 0, 0.6);
+      box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
+      color: var(--vela-fg-bright, #f8fafc);
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
       font-size: 11px;
       user-select: none;
@@ -273,7 +291,7 @@ export class ReplayManager {
       border: 1px solid transparent;
       border-radius: 13px;
       background: ${isPrimary ? 'rgba(56, 189, 248, 0.15)' : 'transparent'};
-      color: ${isPrimary ? '#38bdf8' : '#cbd5e1'};
+      color: ${isPrimary ? 'var(--vela-accent, #38bdf8)' : 'var(--vela-fg, #cbd5e1)'};
       font-size: 11px;
       font-weight: 600;
       cursor: pointer;
@@ -358,51 +376,60 @@ export class ReplayManager {
 
   private toggleSpeedMenu(): void {
     if (this.speedMenu) {
-      this.speedMenu.remove();
-      this.speedMenu = null;
+      this.closeSpeedMenu();
       return;
     }
 
     if (!this.toolbarEl || !this.speedBtn) return;
 
+    const ac = new AbortController();
+    this.speedMenuAbort = ac;
+
     const rect = this.speedBtn.getBoundingClientRect();
     const menu = document.createElement('div');
     menu.className = 'vela-replay-speed-menu';
+    menu.setAttribute('role', 'menu');
     menu.style.cssText = `
       position: fixed;
       top: ${rect.bottom + 6}px;
-      left: ${rect.left - 20}px;
+      left: ${Math.max(8, Math.min(window.innerWidth - 130, rect.left - 20))}px;
       z-index: 1050;
-      background: #0f172a;
-      border: 1px solid rgba(56, 189, 248, 0.3);
+      background: var(--vela-surface, #0f172a);
+      border: 1px solid var(--vela-border, rgba(56, 189, 248, 0.3));
       border-radius: 8px;
-      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.8);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
       padding: 4px;
       display: flex;
       flex-direction: column;
       gap: 2px;
-      min-width: 110px;
+      min-width: 118px;
     `;
 
     SPEED_OPTIONS.forEach((opt) => {
-      const item = document.createElement('div');
+      const item = document.createElement('button');
+      item.type = 'button';
       const isSelected = opt.ms === this.speedMs;
+      item.setAttribute('role', 'menuitemradio');
+      item.setAttribute('aria-checked', isSelected ? 'true' : 'false');
       item.style.cssText = `
+        width: 100%;
+        border: none;
         padding: 5px 10px;
         font-size: 11px;
         font-weight: 500;
-        color: ${isSelected ? '#38bdf8' : '#e2e8f0'};
+        color: ${isSelected ? 'var(--vela-accent, #38bdf8)' : 'var(--vela-fg-bright, #e2e8f0)'};
         background: ${isSelected ? 'rgba(56, 189, 248, 0.15)' : 'transparent'};
         border-radius: 4px;
         cursor: pointer;
         display: flex;
         align-items: center;
         justify-content: space-between;
+        text-align: left;
       `;
       item.innerHTML = `<span>${opt.label}</span>${isSelected ? '<span>✓</span>' : ''}`;
 
       item.addEventListener('mouseenter', () => {
-        if (!isSelected) item.style.background = 'rgba(255, 255, 255, 0.08)';
+        if (!isSelected) item.style.background = 'var(--vela-hover, rgba(255, 255, 255, 0.08))';
       });
       item.addEventListener('mouseleave', () => {
         if (!isSelected) item.style.background = 'transparent';
@@ -411,8 +438,7 @@ export class ReplayManager {
       item.addEventListener('click', (e) => {
         e.stopPropagation();
         this.setSpeed(opt.ms);
-        menu.remove();
-        this.speedMenu = null;
+        this.closeSpeedMenu();
       });
 
       menu.appendChild(item);
@@ -421,14 +447,15 @@ export class ReplayManager {
     document.body.appendChild(menu);
     this.speedMenu = menu;
 
-    const onOutside = (e: MouseEvent) => {
+    const onOutside = (e: Event) => {
       if (!menu.contains(e.target as Node) && e.target !== this.speedBtn) {
-        menu.remove();
-        this.speedMenu = null;
-        document.removeEventListener('pointerdown', onOutside);
+        this.closeSpeedMenu();
       }
     };
-    setTimeout(() => document.addEventListener('pointerdown', onOutside), 10);
+    this.speedMenuTimer = setTimeout(() => {
+      this.speedMenuTimer = null;
+      document.addEventListener('pointerdown', onOutside, { signal: ac.signal });
+    }, 10);
   }
 
   public setSpeed(ms: number): void {
@@ -517,7 +544,6 @@ export class ReplayManager {
           const offMove = cell.chart.renderer.onCrosshairMove((e: any) => {
             if (e?.time != null) {
               this.lastHoveredTime = e.time;
-              this.lastHoveredCell = cell;
             }
           });
           this.jumpCleanups.push(offMove);
@@ -553,8 +579,15 @@ export class ReplayManager {
             this.executeJump(targetTime, cell);
           }
         };
+        const onPointerLeave = () => {
+          this.lastHoveredTime = null;
+        };
         cellEl.addEventListener('pointerup', onPointerUp, true);
-        this.jumpCleanups.push(() => cellEl.removeEventListener('pointerup', onPointerUp, true));
+        cellEl.addEventListener('pointerleave', onPointerLeave);
+        this.jumpCleanups.push(() => {
+          cellEl.removeEventListener('pointerup', onPointerUp, true);
+          cellEl.removeEventListener('pointerleave', onPointerLeave);
+        });
       }
     });
   }
@@ -636,33 +669,39 @@ export class ReplayManager {
   }
 
   private bindKeyboardShortcuts(): void {
-    window.addEventListener('keydown', (e: KeyboardEvent) => {
-      // Ignore if user is inside an input, textarea, or contenteditable
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-
-      if (!this.active) return;
-
-      if (e.code === 'Space') {
-        e.preventDefault();
-        this.togglePlay();
-      } else if (e.code === 'ArrowRight' && !e.ctrlKey && !e.altKey && !e.metaKey) {
-        e.preventDefault();
-        this.stepForward();
-      } else if (e.code === 'Escape') {
-        if (this.jumpMode) {
-          e.preventDefault();
-          this.cancelJumpMode();
+    window.addEventListener(
+      'keydown',
+      (e: KeyboardEvent) => {
+        const target = e.target as HTMLElement | null;
+        if (
+          target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.isContentEditable)
+        ) {
+          return;
         }
-      }
-    });
+
+        if (!this.active) return;
+
+        if (e.code === 'Space') {
+          e.preventDefault();
+          this.togglePlay();
+        } else if (e.code === 'ArrowRight' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+          e.preventDefault();
+          this.stepForward();
+        } else if (e.code === 'Escape') {
+          if (this.speedMenu) {
+            e.preventDefault();
+            this.closeSpeedMenu();
+          } else if (this.jumpMode) {
+            e.preventDefault();
+            this.cancelJumpMode();
+          }
+        }
+      },
+      { signal: this.keyAbort.signal },
+    );
   }
 
   private makeDraggable(element: HTMLElement, handle: HTMLElement): void {
@@ -674,15 +713,18 @@ export class ReplayManager {
     const onPointerMove = (e: PointerEvent) => {
       const dx = e.clientX - startX;
       const dy = e.clientY - startY;
-      element.style.left = `${Math.max(10, Math.min(window.innerWidth - 100, initialLeft + dx))}px`;
-      element.style.top = `${Math.max(10, Math.min(window.innerHeight - 50, initialTop + dy))}px`;
+      const maxX = Math.max(10, window.innerWidth - element.offsetWidth - 10);
+      const maxY = Math.max(10, window.innerHeight - element.offsetHeight - 10);
+      element.style.left = `${Math.max(10, Math.min(maxX, initialLeft + dx))}px`;
+      element.style.top = `${Math.max(10, Math.min(maxY, initialTop + dy))}px`;
       element.style.transform = 'none';
     };
 
-    const onPointerUp = () => {
+    const onPointerEnd = () => {
       handle.style.cursor = 'grab';
       window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointerup', onPointerEnd);
+      window.removeEventListener('pointercancel', onPointerEnd);
     };
 
     handle.addEventListener('pointerdown', (e: PointerEvent) => {
@@ -695,7 +737,8 @@ export class ReplayManager {
       initialTop = rect.top;
 
       window.addEventListener('pointermove', onPointerMove);
-      window.addEventListener('pointerup', onPointerUp);
+      window.addEventListener('pointerup', onPointerEnd);
+      window.addEventListener('pointercancel', onPointerEnd);
     });
   }
 }

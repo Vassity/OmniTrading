@@ -1,5 +1,14 @@
 import type { VelaWorkspace } from '@luxalgo/vela/workspace';
 import { registerTheme } from '@luxalgo/vela';
+import { escapeHtml, sanitizeCssColor } from './utils/html';
+import {
+  isPlainObject,
+  readJsonStorage,
+  readStringStorage,
+  writeJsonStorage,
+  writeStringStorage,
+} from './utils/storage';
+import { attachModalLifecycle } from './ui/modal';
 
 export interface ChartThemePreset {
   id: string;
@@ -91,34 +100,51 @@ export const BUILTIN_THEMES: ChartThemePreset[] = [
 const THEME_STORAGE_KEY = 'omni-active-theme';
 const CUSTOM_THEMES_STORAGE_KEY = 'omni-custom-themes';
 
+function sanitizeThemePreset(raw: unknown): ChartThemePreset | null {
+  if (!isPlainObject(raw) || typeof raw.id !== 'string' || typeof raw.name !== 'string') return null;
+  const fallback = BUILTIN_THEMES[4];
+  return {
+    id: raw.id,
+    name: raw.name,
+    background: sanitizeCssColor(raw.background, fallback.background),
+    textColor: sanitizeCssColor(raw.textColor, fallback.textColor),
+    gridColor: sanitizeCssColor(raw.gridColor, fallback.gridColor),
+    borderColor: sanitizeCssColor(raw.borderColor, fallback.borderColor),
+    upColor: sanitizeCssColor(raw.upColor, fallback.upColor),
+    downColor: sanitizeCssColor(raw.downColor, fallback.downColor),
+    fontFamily: typeof raw.fontFamily === 'string' && !/[;{}]/.test(raw.fontFamily)
+      ? raw.fontFamily
+      : fallback.fontFamily,
+    isCustom: Boolean(raw.isCustom),
+  };
+}
+
 export function getCustomThemes(): ChartThemePreset[] {
-  try {
-    const raw = localStorage.getItem(CUSTOM_THEMES_STORAGE_KEY);
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
+  const raw = readJsonStorage<unknown>(CUSTOM_THEMES_STORAGE_KEY, []);
+  if (!Array.isArray(raw)) return [];
+  return raw.map(sanitizeThemePreset).filter((t): t is ChartThemePreset => t !== null);
 }
 
 export function saveCustomTheme(theme: ChartThemePreset): void {
-  const custom = getCustomThemes().filter((t) => t.id !== theme.id);
-  theme.isCustom = true;
-  custom.unshift(theme);
-  localStorage.setItem(CUSTOM_THEMES_STORAGE_KEY, JSON.stringify(custom));
+  const sanitized = sanitizeThemePreset({ ...theme, isCustom: true });
+  if (!sanitized) return;
+  const custom = getCustomThemes().filter((t) => t.id !== sanitized.id);
+  custom.unshift(sanitized);
+  writeJsonStorage(CUSTOM_THEMES_STORAGE_KEY, custom);
 
   // Register with Vela so it appears immediately in Chart Settings -> Canvas -> Theme
   try {
     registerTheme({
-      id: theme.id,
-      label: theme.name,
+      id: sanitized.id,
+      label: sanitized.name,
       theme: {
-        background: theme.background,
-        textColor: theme.textColor,
-        gridColor: theme.gridColor,
-        borderColor: theme.borderColor,
-        upColor: theme.upColor,
-        downColor: theme.downColor,
-        fontFamily: theme.fontFamily,
+        background: sanitized.background,
+        textColor: sanitized.textColor,
+        gridColor: sanitized.gridColor,
+        borderColor: sanitized.borderColor,
+        upColor: sanitized.upColor,
+        downColor: sanitized.downColor,
+        fontFamily: sanitized.fontFamily,
       },
     });
   } catch {
@@ -128,21 +154,31 @@ export function saveCustomTheme(theme: ChartThemePreset): void {
 
 export function deleteCustomTheme(themeId: string): void {
   const custom = getCustomThemes().filter((t) => t.id !== themeId);
-  localStorage.setItem(CUSTOM_THEMES_STORAGE_KEY, JSON.stringify(custom));
+  writeJsonStorage(CUSTOM_THEMES_STORAGE_KEY, custom);
 }
 
 export function isThemeLight(theme: ChartThemePreset): boolean {
-  try {
-    const hex = theme.background.replace('#', '');
-    if (hex.length >= 6) {
-      const r = parseInt(hex.substring(0, 2), 16);
-      const g = parseInt(hex.substring(2, 4), 16);
-      const b = parseInt(hex.substring(4, 6), 16);
-      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-      return lum > 128;
-    }
-  } catch {}
-  return theme.background.toLowerCase() === '#ffffff' || theme.background.toLowerCase() === '#f8fafc';
+  const bg = String(theme.background || '').trim().toLowerCase();
+  const shortHex = bg.match(/^#([0-9a-f]{3})$/i);
+  if (shortHex) {
+    const [r, g, b] = shortHex[1].split('').map((ch) => parseInt(ch + ch, 16));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b > 128;
+  }
+  const longHex = bg.match(/^#([0-9a-f]{6})/i);
+  if (longHex) {
+    const r = parseInt(longHex[1].substring(0, 2), 16);
+    const g = parseInt(longHex[1].substring(2, 4), 16);
+    const b = parseInt(longHex[1].substring(4, 6), 16);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b > 128;
+  }
+  const rgbMatch = bg.match(/^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/);
+  if (rgbMatch) {
+    const r = Number(rgbMatch[1]);
+    const g = Number(rgbMatch[2]);
+    const b = Number(rgbMatch[3]);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b > 128;
+  }
+  return bg === '#ffffff' || bg === '#f8fafc';
 }
 
 export function getAllThemes(): ChartThemePreset[] {
@@ -150,11 +186,7 @@ export function getAllThemes(): ChartThemePreset[] {
 }
 
 export function getSavedThemeId(): string {
-  try {
-    return localStorage.getItem(THEME_STORAGE_KEY) || 'obsidian';
-  } catch {
-    return 'obsidian';
-  }
+  return readStringStorage(THEME_STORAGE_KEY, 'obsidian') || 'obsidian';
 }
 
 export function getSavedThemePreset(): ChartThemePreset {
@@ -188,24 +220,14 @@ export function registerAllThemes(): void {
   });
 }
 
-function escapeHtml(text: string): string {
-  return String(text ?? '').replace(/[&<>"']/g, (c) => {
-    switch (c) {
-      case '&': return '&amp;';
-      case '<': return '&lt;';
-      case '>': return '&gt;';
-      case '"': return '&quot;';
-      default: return '&#39;';
-    }
-  });
-}
-
 export function applyTheme(workspace: VelaWorkspace, themeId: string): void {
   const all = getAllThemes();
   const preset = all.find((t) => t.id === themeId) || all.find((t) => t.id === 'obsidian') || BUILTIN_THEMES[0];
   try {
+    // Re-enable global theme cascading if Quad Theme Palette previously disabled it
+    (workspace as any).disableThemeCascade = false;
     workspace.setTheme(preset);
-    localStorage.setItem(THEME_STORAGE_KEY, preset.id);
+    writeStringStorage(THEME_STORAGE_KEY, preset.id);
 
     const isLight = isThemeLight(preset);
     document.documentElement.style.setProperty('--ct-bg', preset.background);
@@ -232,112 +254,109 @@ export function openThemeSettingsModal(
   workspace: VelaWorkspace,
   onApplied?: (theme: ChartThemePreset) => void,
 ): void {
-  const existing = document.getElementById('vela-theme-picker-modal');
-  existing?.remove();
-
   const modal = document.createElement('div');
-  modal.id = 'vela-theme-picker-modal';
   modal.className = 'ct-overlay omni-modal';
 
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') close();
-  };
-  const close = () => {
-    window.removeEventListener('keydown', onKey);
-    modal.remove();
-  };
-  window.addEventListener('keydown', onKey);
-  modal.addEventListener('mousedown', (e) => {
-    if (e.target === modal) close();
+  const card = document.createElement('div');
+  card.className = 'ct-card';
+  card.style.maxWidth = '500px';
+  modal.appendChild(card);
+
+  const close = attachModalLifecycle({
+    id: 'vela-theme-picker-modal',
+    overlay: modal,
+    dialog: card,
+    titleId: 'vela-theme-picker-title',
   });
 
   const renderContent = () => {
     const all = getAllThemes();
     const activeId = getSavedThemeId();
 
-    modal.innerHTML = `
-      <div class="ct-card" style="max-width: 500px;">
-        <header class="ct-head">
-          <div class="ct-mark" style="background: linear-gradient(135deg, #22d3a5, #4f8bff);">🎨</div>
-          <div>
-            <h1>Chart Color Themes</h1>
-            <p>Pick a pre-configured theme or build your own custom color scheme.</p>
-          </div>
-        </header>
+    card.innerHTML = `
+      <header class="ct-head">
+        <div class="ct-mark" style="background: linear-gradient(135deg, #22d3a5, #4f8bff);">🎨</div>
+        <div>
+          <h1 id="vela-theme-picker-title">Chart Color Themes</h1>
+          <p>Pick a pre-configured theme or build your own custom color scheme.</p>
+        </div>
+      </header>
 
-        <div style="display:flex; flex-direction:column; gap:8px; margin: 16px 0;">
-          ${all
-            .map((t) => {
-              const isActive = t.id === activeId;
-              const safeId = escapeHtml(t.id);
-              const safeName = escapeHtml(t.name);
-              return `
-              <div class="theme-choice-card" data-id="${safeId}" style="
-                display:flex; align-items:center; justify-content:space-between;
-                padding: 10px 14px; border-radius: 8px; cursor: pointer;
-                background: ${isActive ? 'rgba(34, 211, 165, 0.12)' : 'var(--vela-surface-sunken, var(--ct-bg))'};
-                border: 1px solid ${isActive ? 'var(--vela-accent, #22d3a5)' : 'var(--vela-border, var(--ct-border))'};
-                transition: all 0.15s ease;
-              ">
-                <div style="display:flex; align-items:center; gap:12px;">
-                  <div style="
-                    width: 32px; height: 32px; border-radius: 6px;
-                    background: ${escapeHtml(t.background)};
-                    border: 1px solid ${escapeHtml(t.borderColor)};
-                    display:flex; align-items:center; justify-content:center;
-                    gap: 3px; overflow:hidden;
-                  ">
-                    <span style="width:4px; height:18px; background:${escapeHtml(t.upColor)}; border-radius:1px;"></span>
-                    <span style="width:4px; height:14px; background:${escapeHtml(t.downColor)}; border-radius:1px;"></span>
-                  </div>
-
-                  <div>
-                    <div style="font-weight: 600; font-size: 13px; color: var(--vela-fg-bright, var(--ct-text));">
-                      ${safeName} ${isActive ? '<span style="color:var(--vela-accent, #22d3a5); font-size:11px; margin-left:6px;">✓ Active</span>' : ''}
-                    </div>
-                    <div style="font-size: 11px; color: var(--vela-fg-muted, var(--ct-muted)); display:flex; gap:8px; margin-top:2px;">
-                      <span>Bg: ${escapeHtml(t.background)}</span>
-                      <span>• Bull: <span style="color:${escapeHtml(t.upColor)}">■</span></span>
-                      <span>• Bear: <span style="color:${escapeHtml(t.downColor)}">■</span></span>
-                    </div>
-                  </div>
+      <div style="display:flex; flex-direction:column; gap:8px; margin: 16px 0;">
+        ${all
+          .map((t) => {
+            const isActive = t.id === activeId;
+            const safeId = escapeHtml(t.id);
+            const safeName = escapeHtml(t.name);
+            const safeBg = escapeHtml(sanitizeCssColor(t.background, '#0b0e11'));
+            const safeBorder = escapeHtml(sanitizeCssColor(t.borderColor, '#1e293b'));
+            const safeUp = escapeHtml(sanitizeCssColor(t.upColor, '#10b981'));
+            const safeDown = escapeHtml(sanitizeCssColor(t.downColor, '#f43f5e'));
+            return `
+            <div class="theme-choice-card" data-id="${safeId}" style="
+              display:flex; align-items:center; justify-content:space-between;
+              padding: 10px 14px; border-radius: 8px; cursor: pointer;
+              background: ${isActive ? 'rgba(34, 211, 165, 0.12)' : 'var(--vela-surface-sunken, var(--ct-bg))'};
+              border: 1px solid ${isActive ? 'var(--vela-accent, #22d3a5)' : 'var(--vela-border, var(--ct-border))'};
+              transition: all 0.15s ease;
+            ">
+              <div style="display:flex; align-items:center; gap:12px;">
+                <div style="
+                  width: 32px; height: 32px; border-radius: 6px;
+                  background: ${safeBg};
+                  border: 1px solid ${safeBorder};
+                  display:flex; align-items:center; justify-content:center;
+                  gap: 3px; overflow:hidden;
+                ">
+                  <span style="width:4px; height:18px; background:${safeUp}; border-radius:1px;"></span>
+                  <span style="width:4px; height:14px; background:${safeDown}; border-radius:1px;"></span>
                 </div>
 
-                <div style="display:flex; align-items:center; gap:8px;">
-                  <button type="button" class="ct-btn ct-btn-sm" data-select="${safeId}" style="
-                    font-size: 11px; padding: 4px 10px;
-                    background: ${isActive ? 'var(--vela-accent, #22d3a5)' : 'var(--vela-surface, var(--ct-panel))'};
-                    color: ${isActive ? '#0b0e11' : 'var(--vela-fg, var(--ct-text))'};
-                    border: 1px solid var(--vela-border, var(--ct-border));
-                    font-weight: 600;
-                  ">
-                    ${isActive ? 'Applied' : 'Apply'}
-                  </button>
-                  ${
-                    t.isCustom
-                      ? `<button type="button" class="ct-btn-del" data-del="${safeId}" title="Delete custom theme" style="
-                          background: transparent; border:none; color: #ef4444; cursor: pointer; padding: 4px 6px; font-size: 13px;
-                        ">✕</button>`
-                      : ''
-                  }
+                <div>
+                  <div style="font-weight: 600; font-size: 13px; color: var(--vela-fg-bright, var(--ct-text));">
+                    ${safeName} ${isActive ? '<span style="color:var(--vela-accent, #22d3a5); font-size:11px; margin-left:6px;">✓ Active</span>' : ''}
+                  </div>
+                  <div style="font-size: 11px; color: var(--vela-fg-muted, var(--ct-muted)); display:flex; gap:8px; margin-top:2px;">
+                    <span>Bg: ${safeBg}</span>
+                    <span>• Bull: <span style="color:${safeUp}">■</span></span>
+                    <span>• Bear: <span style="color:${safeDown}">■</span></span>
+                  </div>
                 </div>
               </div>
-            `;
-            })
-            .join('')}
-        </div>
 
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-top: 16px; border-top: 1px solid var(--vela-border, var(--ct-border)); padding-top: 14px;">
-          <button type="button" class="ct-btn ct-btn-ghost" data-action="custom" style="color: var(--vela-accent, #22d3a5); font-weight: 500;">
-            + Create Custom Theme...
-          </button>
-          <button type="button" class="ct-btn ct-btn-ghost" data-action="close">Close</button>
-        </div>
+              <div style="display:flex; align-items:center; gap:8px;">
+                <button type="button" class="ct-btn ct-btn-sm" data-select="${safeId}" aria-pressed="${isActive ? 'true' : 'false'}" style="
+                  font-size: 11px; padding: 4px 10px;
+                  background: ${isActive ? 'var(--vela-accent, #22d3a5)' : 'var(--vela-surface, var(--ct-panel))'};
+                  color: ${isActive ? '#0b0e11' : 'var(--vela-fg, var(--ct-text))'};
+                  border: 1px solid var(--vela-border, var(--ct-border));
+                  font-weight: 600;
+                ">
+                  ${isActive ? 'Applied' : 'Apply'}
+                </button>
+                ${
+                  t.isCustom
+                    ? `<button type="button" class="ct-btn-del" data-del="${safeId}" aria-label="Delete ${safeName}" title="Delete custom theme" style="
+                        background: transparent; border:none; color: #ef4444; cursor: pointer; padding: 4px 6px; font-size: 13px;
+                      ">✕</button>`
+                    : ''
+                }
+              </div>
+            </div>
+          `;
+          })
+          .join('')}
+      </div>
+
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-top: 16px; border-top: 1px solid var(--vela-border, var(--ct-border)); padding-top: 14px;">
+        <button type="button" class="ct-btn ct-btn-ghost" data-action="custom" style="color: var(--vela-accent, #22d3a5); font-weight: 500;">
+          + Create Custom Theme...
+        </button>
+        <button type="button" class="ct-btn ct-btn-ghost" data-action="close">Close</button>
       </div>
     `;
 
-    // Handlers
-    modal.querySelectorAll('[data-select]').forEach((btn) => {
+    card.querySelectorAll('[data-select]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         const id = (btn as HTMLElement).dataset.select!;
@@ -348,9 +367,9 @@ export function openThemeSettingsModal(
       });
     });
 
-    modal.querySelectorAll('.theme-choice-card').forEach((card) => {
-      card.addEventListener('click', () => {
-        const id = (card as HTMLElement).dataset.id!;
+    card.querySelectorAll('.theme-choice-card').forEach((el) => {
+      el.addEventListener('click', () => {
+        const id = (el as HTMLElement).dataset.id!;
         applyTheme(workspace, id);
         const chosen = getAllThemes().find((t) => t.id === id);
         if (chosen && onApplied) onApplied(chosen);
@@ -358,7 +377,7 @@ export function openThemeSettingsModal(
       });
     });
 
-    modal.querySelectorAll('[data-del]').forEach((delBtn) => {
+    card.querySelectorAll('[data-del]').forEach((delBtn) => {
       delBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         const id = (delBtn as HTMLElement).dataset.del!;
@@ -367,14 +386,14 @@ export function openThemeSettingsModal(
       });
     });
 
-    modal.querySelector('[data-action="custom"]')?.addEventListener('click', () => {
+    card.querySelector('[data-action="custom"]')?.addEventListener('click', () => {
       close();
       openCustomThemeModal(workspace, (newTheme) => {
         if (onApplied) onApplied(newTheme);
       });
     });
 
-    modal.querySelector('[data-action="close"]')?.addEventListener('click', close);
+    card.querySelector('[data-action="close"]')?.addEventListener('click', close);
   };
 
   renderContent();
@@ -385,85 +404,86 @@ export function openCustomThemeModal(
   workspace: VelaWorkspace,
   onThemeSaved: (theme: ChartThemePreset) => void,
 ): void {
-  const existing = document.getElementById('vela-theme-modal');
-  existing?.remove();
-
   const modal = document.createElement('div');
-  modal.id = 'vela-theme-modal';
-  modal.className = 'ct-overlay';
-  modal.innerHTML = `
-    <div class="ct-card" style="max-width: 520px;">
-      <header class="ct-head">
-        <div class="ct-mark" style="background: linear-gradient(135deg, #ec4899, #8b5cf6);">🎨</div>
-        <div>
-          <h1>Create Custom Theme</h1>
-          <p>Customize your chart colors and save your own personalized theme.</p>
+  modal.className = 'ct-overlay omni-modal';
+
+  const card = document.createElement('div');
+  card.className = 'ct-card';
+  card.style.maxWidth = '520px';
+  card.innerHTML = `
+    <header class="ct-head">
+      <div class="ct-mark" style="background: linear-gradient(135deg, #ec4899, #8b5cf6);">🎨</div>
+      <div>
+        <h1 id="vela-custom-theme-title">Create Custom Theme</h1>
+        <p>Customize your chart colors and save your own personalized theme.</p>
+      </div>
+    </header>
+
+    <div class="ct-grid">
+      <label class="ct-field ct-span" for="omni-ct-name">
+        <span>Theme Name</span>
+        <input id="omni-ct-name" type="text" name="themeName" placeholder="e.g. Clean Slate" value="My Custom Palette" required />
+      </label>
+
+      <div class="ct-field">
+        <label for="omni-ct-bg-text">Background</label>
+        <div style="display:flex; gap:8px; align-items:center;">
+          <input type="color" name="bgPick" aria-label="Background color picker" value="#ffffff" style="width:40px; height:36px; padding:0; cursor:pointer;" />
+          <input id="omni-ct-bg-text" type="text" name="bgText" value="#ffffff" style="flex:1;" />
         </div>
-      </header>
-
-      <div class="ct-grid">
-        <label class="ct-field ct-span">
-          <span>Theme Name</span>
-          <input type="text" name="themeName" placeholder="e.g. Clean Slate" value="My Custom Palette" required />
-        </label>
-
-        <label class="ct-field">
-          <span>Background</span>
-          <div style="display:flex; gap:8px; align-items:center;">
-            <input type="color" name="bgPick" value="#ffffff" style="width:40px; height:36px; padding:0; cursor:pointer;" />
-            <input type="text" name="bgText" value="#ffffff" style="flex:1;" />
-          </div>
-        </label>
-
-        <label class="ct-field">
-          <span>Text &amp; Axis</span>
-          <div style="display:flex; gap:8px; align-items:center;">
-            <input type="color" name="textPick" value="#1e293b" style="width:40px; height:36px; padding:0; cursor:pointer;" />
-            <input type="text" name="textText" value="#1e293b" style="flex:1;" />
-          </div>
-        </label>
-
-        <label class="ct-field">
-          <span>Bull Candle (Up)</span>
-          <div style="display:flex; gap:8px; align-items:center;">
-            <input type="color" name="upPick" value="#64748b" style="width:40px; height:36px; padding:0; cursor:pointer;" />
-            <input type="text" name="upText" value="#64748b" style="flex:1;" />
-          </div>
-        </label>
-
-        <label class="ct-field">
-          <span>Bear Candle (Down)</span>
-          <div style="display:flex; gap:8px; align-items:center;">
-            <input type="color" name="downPick" value="#dc2626" style="width:40px; height:36px; padding:0; cursor:pointer;" />
-            <input type="text" name="downText" value="#dc2626" style="flex:1;" />
-          </div>
-        </label>
-
-        <label class="ct-field">
-          <span>Grid Lines</span>
-          <div style="display:flex; gap:8px; align-items:center;">
-            <input type="color" name="gridPick" value="#e2e8f0" style="width:40px; height:36px; padding:0; cursor:pointer;" />
-            <input type="text" name="gridText" value="#e2e8f0" style="flex:1;" />
-          </div>
-        </label>
-
-        <label class="ct-field">
-          <span>Borders</span>
-          <div style="display:flex; gap:8px; align-items:center;">
-            <input type="color" name="borderPick" value="#cbd5e1" style="width:40px; height:36px; padding:0; cursor:pointer;" />
-            <input type="text" name="borderText" value="#cbd5e1" style="flex:1;" />
-          </div>
-        </label>
       </div>
 
-      <footer class="ct-actions" style="margin-top:20px; display:flex; justify-content:flex-end; gap:10px;">
-        <button type="button" class="ct-btn ct-btn-ghost" data-action="cancel">Cancel</button>
-        <button type="button" class="ct-btn ct-btn-primary" data-action="save">Save &amp; Apply Theme</button>
-      </footer>
+      <div class="ct-field">
+        <label for="omni-ct-txt-text">Text &amp; Axis</label>
+        <div style="display:flex; gap:8px; align-items:center;">
+          <input type="color" name="textPick" aria-label="Text color picker" value="#1e293b" style="width:40px; height:36px; padding:0; cursor:pointer;" />
+          <input id="omni-ct-txt-text" type="text" name="textText" value="#1e293b" style="flex:1;" />
+        </div>
+      </div>
+
+      <div class="ct-field">
+        <label for="omni-ct-up-text">Bull Candle (Up)</label>
+        <div style="display:flex; gap:8px; align-items:center;">
+          <input type="color" name="upPick" aria-label="Bull candle color picker" value="#64748b" style="width:40px; height:36px; padding:0; cursor:pointer;" />
+          <input id="omni-ct-up-text" type="text" name="upText" value="#64748b" style="flex:1;" />
+        </div>
+      </div>
+
+      <div class="ct-field">
+        <label for="omni-ct-down-text">Bear Candle (Down)</label>
+        <div style="display:flex; gap:8px; align-items:center;">
+          <input type="color" name="downPick" aria-label="Bear candle color picker" value="#dc2626" style="width:40px; height:36px; padding:0; cursor:pointer;" />
+          <input id="omni-ct-down-text" type="text" name="downText" value="#dc2626" style="flex:1;" />
+        </div>
+      </div>
+
+      <div class="ct-field">
+        <label for="omni-ct-grid-text">Grid Lines</label>
+        <div style="display:flex; gap:8px; align-items:center;">
+          <input type="color" name="gridPick" aria-label="Grid color picker" value="#e2e8f0" style="width:40px; height:36px; padding:0; cursor:pointer;" />
+          <input id="omni-ct-grid-text" type="text" name="gridText" value="#e2e8f0" style="flex:1;" />
+        </div>
+      </div>
+
+      <div class="ct-field">
+        <label for="omni-ct-border-text">Borders</label>
+        <div style="display:flex; gap:8px; align-items:center;">
+          <input type="color" name="borderPick" aria-label="Border color picker" value="#cbd5e1" style="width:40px; height:36px; padding:0; cursor:pointer;" />
+          <input id="omni-ct-border-text" type="text" name="borderText" value="#cbd5e1" style="flex:1;" />
+        </div>
+      </div>
     </div>
+
+    <div class="ct-theme-error" style="min-height:16px;font-size:12px;color:#ef4444;margin-top:10px;"></div>
+
+    <footer class="ct-actions" style="margin-top:12px; display:flex; justify-content:flex-end; gap:10px;">
+      <button type="button" class="ct-btn ct-btn-ghost" data-action="cancel">Cancel</button>
+      <button type="button" class="ct-btn ct-btn-primary" data-action="save">Save &amp; Apply Theme</button>
+    </footer>
   `;
 
-  // Bind color pickers to text inputs
+  modal.appendChild(card);
+
   const pairs = [
     ['bgPick', 'bgText'],
     ['textPick', 'textText'],
@@ -474,32 +494,50 @@ export function openCustomThemeModal(
   ];
 
   pairs.forEach(([p, t]) => {
-    const pickEl = modal.querySelector(`input[name="${p}"]`) as HTMLInputElement;
-    const textEl = modal.querySelector(`input[name="${t}"]`) as HTMLInputElement;
+    const pickEl = card.querySelector(`input[name="${p}"]`) as HTMLInputElement;
+    const textEl = card.querySelector(`input[name="${t}"]`) as HTMLInputElement;
     pickEl.addEventListener('input', () => (textEl.value = pickEl.value));
     textEl.addEventListener('input', () => {
-      if (/^#[0-9A-Fa-f]{6}$/.test(textEl.value)) {
-        pickEl.value = textEl.value;
+      if (/^#[0-9A-Fa-f]{6}$/.test(textEl.value.trim())) {
+        pickEl.value = textEl.value.trim();
       }
     });
   });
 
-  const cancelBtn = modal.querySelector('[data-action="cancel"]') as HTMLButtonElement;
-  cancelBtn.addEventListener('click', () => modal.remove());
+  const close = attachModalLifecycle({
+    id: 'vela-theme-modal',
+    overlay: modal,
+    dialog: card,
+    titleId: 'vela-custom-theme-title',
+  });
 
-  const saveBtn = modal.querySelector('[data-action="save"]') as HTMLButtonElement;
-  saveBtn.addEventListener('click', () => {
-    const nameInput = modal.querySelector('input[name="themeName"]') as HTMLInputElement;
+  card.querySelector('[data-action="cancel"]')?.addEventListener('click', close);
+
+  const errorEl = card.querySelector('.ct-theme-error') as HTMLElement;
+  card.querySelector('[data-action="save"]')?.addEventListener('click', () => {
+    const nameInput = card.querySelector('input[name="themeName"]') as HTMLInputElement;
     const name = nameInput.value.trim() || 'My Custom Theme';
     const id = `custom-${Date.now()}`;
 
-    const bg = (modal.querySelector('input[name="bgText"]') as HTMLInputElement).value;
-    const txt = (modal.querySelector('input[name="textText"]') as HTMLInputElement).value;
-    const up = (modal.querySelector('input[name="upText"]') as HTMLInputElement).value;
-    const down = (modal.querySelector('input[name="downText"]') as HTMLInputElement).value;
-    const grid = (modal.querySelector('input[name="gridText"]') as HTMLInputElement).value;
-    const border = (modal.querySelector('input[name="borderText"]') as HTMLInputElement).value;
+    const readColor = (textName: string, pickName: string, label: string): string | null => {
+      const raw = (card.querySelector(`input[name="${textName}"]`) as HTMLInputElement).value.trim();
+      const validated = sanitizeCssColor(raw, '');
+      if (!validated) {
+        errorEl.textContent = `Invalid CSS color for ${label}. Use hex (#rrggbb), rgb(), or hsl().`;
+        return null;
+      }
+      return validated || (card.querySelector(`input[name="${pickName}"]`) as HTMLInputElement).value;
+    };
 
+    const bg = readColor('bgText', 'bgPick', 'Background');
+    const txt = readColor('textText', 'textPick', 'Text & Axis');
+    const up = readColor('upText', 'upPick', 'Bull Candle');
+    const down = readColor('downText', 'downPick', 'Bear Candle');
+    const grid = readColor('gridText', 'gridPick', 'Grid Lines');
+    const border = readColor('borderText', 'borderPick', 'Borders');
+    if (!bg || !txt || !up || !down || !grid || !border) return;
+
+    errorEl.textContent = '';
     const customTheme: ChartThemePreset = {
       id,
       name,
@@ -516,7 +554,7 @@ export function openCustomThemeModal(
     saveCustomTheme(customTheme);
     applyTheme(workspace, customTheme.id);
     onThemeSaved(customTheme);
-    modal.remove();
+    close();
   });
 
   document.body.appendChild(modal);

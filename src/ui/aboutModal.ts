@@ -1,14 +1,12 @@
 // OmniTrading About Dialog
 // Displays application information, legal attribution, and risk disclaimers.
 
-import { openUpdateModal } from './updateModal';
+import { fetchUpdateStatus, openUpdateModal } from './updateModal';
+import { escapeHtml } from '../utils/html';
+import { attachModalLifecycle } from './modal';
 
 export function openAboutModal(): void {
-  const existing = document.getElementById('omni-about-modal');
-  existing?.remove();
-
   const backdrop = document.createElement('div');
-  backdrop.id = 'omni-about-modal';
   backdrop.className = 'ct-overlay omni-modal';
   backdrop.style.cssText = `
     position: fixed;
@@ -29,7 +27,7 @@ export function openAboutModal(): void {
     border: 1px solid var(--vela-border, var(--ct-border));
     border-radius: 12px;
     width: 480px;
-    max-width: 90vw;
+    max-width: 92vw;
     box-shadow: 0 20px 40px rgba(0,0,0,0.45);
     overflow: hidden;
     animation: omni-fade-in 0.15s ease-out;
@@ -38,18 +36,18 @@ export function openAboutModal(): void {
   modal.innerHTML = `
     <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid var(--vela-border, var(--ct-border));">
       <div style="display:flex;align-items:center;gap:10px;">
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="var(--vela-accent, #22d3a5)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="var(--vela-accent, #22d3a5)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="12" cy="12" r="10"></circle>
           <path d="m8 12 3 3 5-6"></path>
         </svg>
-        <div style="font-size:16px;font-weight:700;color:var(--vela-fg-bright, var(--ct-text));letter-spacing:0.3px;">About OmniTrading</div>
+        <h2 id="omni-about-title" style="margin:0;font-size:16px;font-weight:700;color:var(--vela-fg-bright, var(--ct-text));letter-spacing:0.3px;">About OmniTrading</h2>
       </div>
-      <button id="omni-about-close" aria-label="Close about dialog" style="background:none;border:none;color:var(--vela-fg-muted, var(--ct-muted));font-size:20px;cursor:pointer;padding:4px 8px;border-radius:4px;line-height:1;">&times;</button>
+      <button type="button" id="omni-about-close" aria-label="Close about dialog" style="background:none;border:none;color:var(--vela-fg-muted, var(--ct-muted));font-size:20px;cursor:pointer;padding:4px 8px;border-radius:4px;line-height:1;">&times;</button>
     </div>
 
     <div style="padding:20px;display:flex;flex-direction:column;gap:16px;font-size:13px;line-height:1.6;color:var(--vela-fg, var(--ct-text));">
       <div>
-        <div style="font-weight:600;font-size:14px;color:var(--vela-fg-bright, var(--ct-text));margin-bottom:4px;">OmniTrading v0.1.0</div>
+        <div id="omni-about-version" style="font-weight:600;font-size:14px;color:var(--vela-fg-bright, var(--ct-text));margin-bottom:4px;">OmniTrading v0.1.0</div>
         <div>Fast, local, private, fully customizable broker-neutral trading platform.</div>
         <div style="margin-top:4px;">
           Repository: <a href="https://github.com/Vassity/OmniTrading" target="_blank" rel="noopener noreferrer" style="color:var(--vela-accent, #22d3a5);text-decoration:none;font-weight:600;">github.com/Vassity/OmniTrading</a>
@@ -81,27 +79,26 @@ export function openAboutModal(): void {
     </div>
 
     <div style="padding:12px 20px;background:var(--vela-surface, var(--ct-bg));border-top:1px solid var(--vela-border, var(--ct-border));display:flex;justify-content:space-between;align-items:center;">
-      <button id="omni-about-check-update" style="background:rgba(34,211,165,0.12);border:1px solid rgba(34,211,165,0.35);color:var(--vela-accent, #22d3a5);padding:6px 14px;border-radius:6px;font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;">
+      <button type="button" id="omni-about-check-update" style="background:rgba(34,211,165,0.12);border:1px solid rgba(34,211,165,0.35);color:var(--vela-accent, #22d3a5);padding:6px 14px;border-radius:6px;font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;">
         ⚡ Check for Updates
       </button>
-      <button id="omni-about-ok" style="background:var(--vela-surface-elev, var(--ct-panel));border:1px solid var(--vela-border, var(--ct-border));color:var(--vela-fg, var(--ct-text));padding:6px 18px;border-radius:6px;font-size:13px;font-weight:500;cursor:pointer;">Close</button>
+      <button type="button" id="omni-about-ok" style="background:var(--vela-surface-elev, var(--ct-panel));border:1px solid var(--vela-border, var(--ct-border));color:var(--vela-fg, var(--ct-text));padding:6px 18px;border-radius:6px;font-size:13px;font-weight:500;cursor:pointer;">Close</button>
     </div>
   `;
 
   backdrop.appendChild(modal);
   document.body.appendChild(backdrop);
 
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      close();
-    }
-  };
-
-  const close = () => {
-    window.removeEventListener('keydown', onKey);
-    backdrop.remove();
-  };
+  let disposed = false;
+  const close = attachModalLifecycle({
+    id: 'omni-about-modal',
+    overlay: backdrop,
+    dialog: modal,
+    titleId: 'omni-about-title',
+    onClose: () => {
+      disposed = true;
+    },
+  });
 
   modal.querySelector('#omni-about-close')?.addEventListener('click', close);
   modal.querySelector('#omni-about-ok')?.addEventListener('click', close);
@@ -109,9 +106,10 @@ export function openAboutModal(): void {
     close();
     openUpdateModal();
   });
-  backdrop.addEventListener('click', (e) => {
-    if (e.target === backdrop) close();
-  });
 
-  window.addEventListener('keydown', onKey);
+  void fetchUpdateStatus().then((st) => {
+    if (disposed || !st.currentVersion) return;
+    const versionEl = modal.querySelector('#omni-about-version');
+    if (versionEl) versionEl.textContent = `OmniTrading v${escapeHtml(st.currentVersion)}`;
+  });
 }

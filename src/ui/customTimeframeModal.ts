@@ -9,7 +9,12 @@
  * Licensed under the MIT License.
  */
 
+import { attachModalLifecycle } from './modal';
+
 export type TimeframeUnit = 'T' | 'S' | 'm' | 'h' | 'D' | 'R';
+
+const MIN_INTERVAL = 1;
+const MAX_INTERVAL = 100_000;
 
 interface PresetEntry {
   label: string;
@@ -43,11 +48,7 @@ const PRESETS: PresetEntry[] = [
 ];
 
 export function openCustomTimeframeModal(onApply: (canonical: string) => void): void {
-  const existing = document.getElementById('omni-custom-tf-modal');
-  if (existing) existing.remove();
-
   const backdrop = document.createElement('div');
-  backdrop.id = 'omni-custom-tf-modal';
   backdrop.className = 'ct-overlay omni-modal';
   backdrop.style.cssText = `
     position: fixed;
@@ -64,59 +65,59 @@ export function openCustomTimeframeModal(onApply: (canonical: string) => void): 
 
   const modal = document.createElement('div');
   modal.style.cssText = `
-    background: var(--vela-surface-elev, #131722);
-    border: 1px solid var(--vela-border, #2a2e39);
+    background: var(--vela-surface-elev, var(--ct-panel));
+    border: 1px solid var(--vela-border, var(--ct-border));
     border-radius: 12px;
     width: 480px;
     max-width: 94vw;
-    box-shadow: 0 25px 60px rgba(0, 0, 0, 0.85);
+    box-shadow: 0 25px 60px rgba(0, 0, 0, 0.45);
     overflow: hidden;
   `;
 
   let selectedUnit: TimeframeUnit = 'T';
 
   modal.innerHTML = `
-    <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid #2a2e39;background:var(--vela-surface,#0e1118);">
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid var(--vela-border, var(--ct-border));background:var(--vela-surface, var(--ct-panel));">
       <div style="display:flex;align-items:center;gap:10px;">
         <div style="width:28px;height:28px;border-radius:6px;background:linear-gradient(135deg,#22d3a5,#089981);display:flex;align-items:center;justify-content:center;font-size:15px;color:#0b0e11;font-weight:bold;">
           ⏱️
         </div>
-        <div style="font-size:16px;font-weight:700;color:#f8fafc;letter-spacing:0.2px;">Custom Timeframe Creator</div>
+        <h2 id="omni-ctf-title" style="margin:0;font-size:16px;font-weight:700;color:var(--vela-fg-bright, var(--ct-text));letter-spacing:0.2px;">Custom Timeframe Creator</h2>
       </div>
-      <button id="omni-ctf-close" style="background:none;border:none;color:#94a3b8;font-size:20px;cursor:pointer;padding:4px 8px;border-radius:4px;line-height:1;">&times;</button>
+      <button type="button" id="omni-ctf-close" aria-label="Close custom timeframe dialog" style="background:none;border:none;color:var(--vela-fg-muted, var(--ct-muted));font-size:20px;cursor:pointer;padding:4px 8px;border-radius:4px;line-height:1;">&times;</button>
     </div>
 
     <div style="padding:20px;display:flex;flex-direction:column;gap:18px;">
-      <!-- Custom Value and Unit Input -->
       <div>
-        <label style="display:block;font-size:11.5px;font-weight:600;color:#94a3b8;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px;">
-          Create Custom Interval
+        <label for="omni-ctf-val" style="display:block;font-size:11.5px;font-weight:600;color:var(--vela-fg-muted, var(--ct-muted));text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px;">
+          Create Custom Interval (${MIN_INTERVAL}–${MAX_INTERVAL.toLocaleString()})
         </label>
-        <div style="display:flex;gap:8px;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <input
             id="omni-ctf-val"
             type="number"
-            min="1"
-            max="100000"
+            min="${MIN_INTERVAL}"
+            max="${MAX_INTERVAL}"
+            step="1"
             value="100"
-            style="flex:1;background:#0d1117;border:1px solid #2a2e39;border-radius:6px;color:#f8fafc;padding:9px 12px;font-size:15px;font-weight:600;outline:none;"
+            style="flex:1;min-width:90px;background:var(--vela-surface-sunken, var(--ct-bg));border:1px solid var(--vela-border, var(--ct-border));border-radius:6px;color:var(--vela-fg-bright, var(--ct-text));padding:9px 12px;font-size:15px;font-weight:600;outline:none;"
           />
-          <div id="omni-ctf-units" style="display:flex;background:#0d1117;border:1px solid #2a2e39;border-radius:6px;padding:3px;gap:2px;">
-            <button type="button" class="ctf-unit-btn" data-unit="T" style="background:#22d3a5;color:#0b0e11;border:none;padding:4px 10px;border-radius:4px;font-size:12px;font-weight:700;cursor:pointer;">Ticks</button>
-            <button type="button" class="ctf-unit-btn" data-unit="S" style="background:transparent;color:#94a3b8;border:none;padding:4px 10px;border-radius:4px;font-size:12px;font-weight:600;cursor:pointer;">Sec</button>
-            <button type="button" class="ctf-unit-btn" data-unit="m" style="background:transparent;color:#94a3b8;border:none;padding:4px 10px;border-radius:4px;font-size:12px;font-weight:600;cursor:pointer;">Min</button>
-            <button type="button" class="ctf-unit-btn" data-unit="h" style="background:transparent;color:#94a3b8;border:none;padding:4px 10px;border-radius:4px;font-size:12px;font-weight:600;cursor:pointer;">Hour</button>
-            <button type="button" class="ctf-unit-btn" data-unit="D" style="background:transparent;color:#94a3b8;border:none;padding:4px 10px;border-radius:4px;font-size:12px;font-weight:600;cursor:pointer;">Day</button>
-            <button type="button" class="ctf-unit-btn" data-unit="R" style="background:transparent;color:#94a3b8;border:none;padding:4px 10px;border-radius:4px;font-size:12px;font-weight:600;cursor:pointer;">Range</button>
+          <div id="omni-ctf-units" role="group" aria-label="Timeframe unit" style="display:flex;background:var(--vela-surface-sunken, var(--ct-bg));border:1px solid var(--vela-border, var(--ct-border));border-radius:6px;padding:3px;gap:2px;flex-wrap:wrap;">
+            <button type="button" class="ctf-unit-btn" data-unit="T" aria-pressed="true" style="background:var(--vela-accent, #22d3a5);color:#0b0e11;border:none;padding:4px 10px;border-radius:4px;font-size:12px;font-weight:700;cursor:pointer;">Ticks</button>
+            <button type="button" class="ctf-unit-btn" data-unit="S" aria-pressed="false" style="background:transparent;color:var(--vela-fg-muted, var(--ct-muted));border:none;padding:4px 10px;border-radius:4px;font-size:12px;font-weight:600;cursor:pointer;">Sec</button>
+            <button type="button" class="ctf-unit-btn" data-unit="m" aria-pressed="false" style="background:transparent;color:var(--vela-fg-muted, var(--ct-muted));border:none;padding:4px 10px;border-radius:4px;font-size:12px;font-weight:600;cursor:pointer;">Min</button>
+            <button type="button" class="ctf-unit-btn" data-unit="h" aria-pressed="false" style="background:transparent;color:var(--vela-fg-muted, var(--ct-muted));border:none;padding:4px 10px;border-radius:4px;font-size:12px;font-weight:600;cursor:pointer;">Hour</button>
+            <button type="button" class="ctf-unit-btn" data-unit="D" aria-pressed="false" style="background:transparent;color:var(--vela-fg-muted, var(--ct-muted));border:none;padding:4px 10px;border-radius:4px;font-size:12px;font-weight:600;cursor:pointer;">Day</button>
+            <button type="button" class="ctf-unit-btn" data-unit="R" aria-pressed="false" style="background:transparent;color:var(--vela-fg-muted, var(--ct-muted));border:none;padding:4px 10px;border-radius:4px;font-size:12px;font-weight:600;cursor:pointer;">Range</button>
           </div>
         </div>
+        <div id="omni-ctf-error" role="alert" style="font-size:11px;color:#ef4444;min-height:14px;margin-top:4px;"></div>
       </div>
 
-      <!-- Quick Presets -->
       <div>
-        <label style="display:block;font-size:11.5px;font-weight:600;color:#94a3b8;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px;">
+        <div style="font-size:11.5px;font-weight:600;color:var(--vela-fg-muted, var(--ct-muted));text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px;">
           Popular Trader Presets
-        </label>
+        </div>
         <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:6px;max-height:180px;overflow-y:auto;padding-right:4px;">
           ${PRESETS.map(
             (p) => `
@@ -126,10 +127,10 @@ export function openCustomTimeframeModal(onApply: (canonical: string) => void): 
               data-canonical="${p.canonical}"
               data-val="${p.val}"
               data-unit="${p.unit}"
-              style="text-align:left;background:rgba(255,255,255,0.03);border:1px solid #2a2e39;border-radius:6px;padding:8px 10px;color:#cbd5e1;cursor:pointer;display:flex;flex-direction:column;gap:2px;transition:all 0.15s ease;"
+              style="text-align:left;background:var(--vela-surface-sunken, var(--ct-bg));border:1px solid var(--vela-border, var(--ct-border));border-radius:6px;padding:8px 10px;color:var(--vela-fg, var(--ct-text));cursor:pointer;display:flex;flex-direction:column;gap:2px;transition:all 0.15s ease;"
             >
-              <span style="font-size:12px;font-weight:600;color:#f8fafc;">${p.label}</span>
-              <span style="font-size:10px;color:#64748b;">${p.category}</span>
+              <span style="font-size:12px;font-weight:600;color:var(--vela-fg-bright, var(--ct-text));">${p.label}</span>
+              <span style="font-size:10px;color:var(--vela-fg-muted, var(--ct-muted));">${p.category}</span>
             </button>
           `,
           ).join('')}
@@ -137,11 +138,11 @@ export function openCustomTimeframeModal(onApply: (canonical: string) => void): 
       </div>
     </div>
 
-    <div style="padding:12px 20px;background:#0d1117;border-top:1px solid #2a2e39;display:flex;justify-content:space-between;align-items:center;">
-      <span id="omni-ctf-preview" style="font-size:12px;color:#22d3a5;font-weight:600;">Selected: 100 Ticks (100T)</span>
+    <div style="padding:12px 20px;background:var(--vela-surface, var(--ct-bg));border-top:1px solid var(--vela-border, var(--ct-border));display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+      <span id="omni-ctf-preview" style="font-size:12px;color:var(--vela-accent, #22d3a5);font-weight:600;">Selected: 100 Ticks (100T)</span>
       <div style="display:flex;gap:8px;">
-        <button id="omni-ctf-cancel" style="background:#2a2e39;border:1px solid #3b4252;color:#cbd5e1;padding:7px 16px;border-radius:6px;font-size:13px;font-weight:500;cursor:pointer;">Cancel</button>
-        <button id="omni-ctf-apply" style="background:linear-gradient(135deg,#22d3a5,#089981);border:none;color:#0b0e11;padding:7px 20px;border-radius:6px;font-size:13px;font-weight:700;cursor:pointer;">
+        <button type="button" id="omni-ctf-cancel" style="background:var(--vela-surface-elev, var(--ct-panel));border:1px solid var(--vela-border, var(--ct-border));color:var(--vela-fg, var(--ct-text));padding:7px 16px;border-radius:6px;font-size:13px;font-weight:500;cursor:pointer;">Cancel</button>
+        <button type="button" id="omni-ctf-apply" style="background:linear-gradient(135deg,#22d3a5,#089981);border:none;color:#0b0e11;padding:7px 20px;border-radius:6px;font-size:13px;font-weight:700;cursor:pointer;">
           Apply Timeframe
         </button>
       </div>
@@ -151,32 +152,21 @@ export function openCustomTimeframeModal(onApply: (canonical: string) => void): 
   backdrop.appendChild(modal);
   document.body.appendChild(backdrop);
 
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      close();
-    } else if (e.key === 'Enter' && document.activeElement === valInput) {
-      e.preventDefault();
-      const n = Math.max(1, parseInt(valInput.value, 10) || 1);
-      const canonical = getCanonical(n, selectedUnit);
-      close();
-      onApply(canonical);
-    }
-  };
-  const close = () => {
-    window.removeEventListener('keydown', onKey);
-    backdrop.remove();
-  };
-  window.addEventListener('keydown', onKey);
-  modal.querySelector('#omni-ctf-close')?.addEventListener('click', close);
-  modal.querySelector('#omni-ctf-cancel')?.addEventListener('click', close);
-  backdrop.addEventListener('click', (e) => {
-    if (e.target === backdrop) close();
-  });
-
   const valInput = modal.querySelector('#omni-ctf-val') as HTMLInputElement;
+  const errEl = modal.querySelector('#omni-ctf-error') as HTMLElement;
   const previewEl = modal.querySelector('#omni-ctf-preview') as HTMLElement;
   const unitButtons = modal.querySelectorAll<HTMLButtonElement>('.ctf-unit-btn');
+
+  const close = attachModalLifecycle({
+    id: 'omni-custom-tf-modal',
+    overlay: backdrop,
+    dialog: modal,
+    titleId: 'omni-ctf-title',
+    initialFocus: valInput,
+  });
+
+  modal.querySelector('#omni-ctf-close')?.addEventListener('click', close);
+  modal.querySelector('#omni-ctf-cancel')?.addEventListener('click', close);
 
   const getCanonical = (num: number, unit: TimeframeUnit): string => {
     if (unit === 'T') return `${num}T`;
@@ -188,8 +178,22 @@ export function openCustomTimeframeModal(onApply: (canonical: string) => void): 
     return `${num}`;
   };
 
+  const parseValidatedValue = (): number | null => {
+    const raw = valInput.value.trim();
+    if (!/^\d+$/.test(raw)) return null;
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < MIN_INTERVAL || n > MAX_INTERVAL) return null;
+    return n;
+  };
+
   const updatePreview = () => {
-    const n = Math.max(1, parseInt(valInput.value, 10) || 1);
+    const n = parseValidatedValue();
+    if (n === null) {
+      errEl.textContent = `Enter a whole number between ${MIN_INTERVAL} and ${MAX_INTERVAL.toLocaleString()}.`;
+      previewEl.textContent = 'Invalid interval';
+      return;
+    }
+    errEl.textContent = '';
     const unitName =
       selectedUnit === 'T'
         ? 'Ticks'
@@ -202,24 +206,43 @@ export function openCustomTimeframeModal(onApply: (canonical: string) => void): 
         : selectedUnit === 'D'
         ? 'Days'
         : 'Range';
+    previewEl.textContent = `Selected: ${n} ${unitName} (${getCanonical(n, selectedUnit)})`;
+  };
+
+  const commit = () => {
+    const n = parseValidatedValue();
+    if (n === null) {
+      updatePreview();
+      valInput.focus();
+      return;
+    }
     const canonical = getCanonical(n, selectedUnit);
-    previewEl.textContent = `Selected: ${n} ${unitName} (${canonical})`;
+    close();
+    onApply(canonical);
   };
 
   unitButtons.forEach((btn) => {
     btn.addEventListener('click', () => {
       selectedUnit = btn.getAttribute('data-unit') as TimeframeUnit;
       unitButtons.forEach((b) => {
+        b.setAttribute('aria-pressed', 'false');
         b.style.background = 'transparent';
-        b.style.color = '#94a3b8';
+        b.style.color = 'var(--vela-fg-muted, var(--ct-muted))';
       });
-      btn.style.background = '#22d3a5';
+      btn.setAttribute('aria-pressed', 'true');
+      btn.style.background = 'var(--vela-accent, #22d3a5)';
       btn.style.color = '#0b0e11';
       updatePreview();
     });
   });
 
   valInput.addEventListener('input', updatePreview);
+  valInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      commit();
+    }
+  });
 
   modal.querySelectorAll<HTMLButtonElement>('.ctf-preset-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -231,10 +254,5 @@ export function openCustomTimeframeModal(onApply: (canonical: string) => void): 
     });
   });
 
-  modal.querySelector('#omni-ctf-apply')?.addEventListener('click', () => {
-    const n = Math.max(1, parseInt(valInput.value, 10) || 1);
-    const canonical = getCanonical(n, selectedUnit);
-    close();
-    onApply(canonical);
-  });
+  modal.querySelector('#omni-ctf-apply')?.addEventListener('click', commit);
 }

@@ -1,4 +1,6 @@
 // Save Template Modal
+import { isPlainObject, readJsonStorage, writeJsonStorage } from './utils/storage';
+import { attachModalLifecycle } from './ui/modal';
 
 export interface ChartTemplate {
   name: string;
@@ -92,48 +94,36 @@ export const BUILTIN_TEMPLATES: ChartTemplate[] = [
   },
 ];
 
+function isTemplateArray(value: unknown): value is ChartTemplate[] {
+  return (
+    Array.isArray(value) &&
+    value.every((it) => isPlainObject(it) && typeof it.name === 'string' && 'config' in it)
+  );
+}
+
 export function getChartTemplates(): ChartTemplate[] {
-  try {
-    const raw = localStorage.getItem(TEMPLATES_KEY);
-    const userTemplates: ChartTemplate[] = raw ? JSON.parse(raw) : [];
-    return [...BUILTIN_TEMPLATES, ...userTemplates];
-  } catch {
-    return BUILTIN_TEMPLATES;
-  }
+  const userTemplates = readJsonStorage<ChartTemplate[]>(TEMPLATES_KEY, [], isTemplateArray);
+  return [...BUILTIN_TEMPLATES, ...userTemplates];
 }
 
 export function saveUserTemplate(template: ChartTemplate): void {
-  try {
-    const raw = localStorage.getItem(TEMPLATES_KEY);
-    const list: ChartTemplate[] = raw ? JSON.parse(raw) : [];
-    const filtered = list.filter((t) => t.name.toLowerCase() !== template.name.toLowerCase());
-    filtered.push(template);
-    localStorage.setItem(TEMPLATES_KEY, JSON.stringify(filtered));
-  } catch {
-    /* ignore */
-  }
+  const list = readJsonStorage<ChartTemplate[]>(TEMPLATES_KEY, [], isTemplateArray);
+  const filtered = list.filter((t) => t.name.toLowerCase() !== template.name.toLowerCase());
+  filtered.push(template);
+  writeJsonStorage(TEMPLATES_KEY, filtered);
 }
 
 export function deleteUserTemplate(name: string): void {
-  try {
-    const raw = localStorage.getItem(TEMPLATES_KEY);
-    const list: ChartTemplate[] = raw ? JSON.parse(raw) : [];
-    const filtered = list.filter((t) => t.name.toLowerCase() !== name.toLowerCase());
-    localStorage.setItem(TEMPLATES_KEY, JSON.stringify(filtered));
-  } catch {
-    /* ignore */
-  }
+  const list = readJsonStorage<ChartTemplate[]>(TEMPLATES_KEY, [], isTemplateArray);
+  const filtered = list.filter((t) => t.name.toLowerCase() !== name.toLowerCase());
+  writeJsonStorage(TEMPLATES_KEY, filtered);
 }
 
 /**
  * Open "Save template as" modal dialog
  */
 export function openSaveChartTemplateModal(currentConfig: any, onSaved?: (name: string) => void): void {
-  const existing = document.getElementById('vela-save-template-modal');
-  existing?.remove();
-
   const backdrop = document.createElement('div');
-  backdrop.id = 'vela-save-template-modal';
   backdrop.className = 'ct-overlay omni-modal';
   backdrop.style.cssText = `
     position: fixed;
@@ -159,19 +149,19 @@ export function openSaveChartTemplateModal(currentConfig: any, onSaved?: (name: 
     overflow: hidden;
     display: flex;
     flex-direction: column;
-    animation: velaFadeIn 0.15s ease-out;
+    animation: omni-fade-in 0.15s ease-out;
   `;
 
   modal.innerHTML = `
     <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--vela-border, #334155);">
-      <span style="font-weight:600;font-size:15px;">Save template as</span>
-      <button type="button" class="btn-close" style="background:transparent;border:none;color:var(--vela-fg-muted, #94a3b8);font-size:14px;cursor:pointer;padding:4px;">✕</button>
+      <span id="vela-save-template-title" style="font-weight:600;font-size:15px;">Save template as</span>
+      <button type="button" class="btn-close" aria-label="Close" style="background:transparent;border:none;color:var(--vela-fg-muted, #94a3b8);font-size:14px;cursor:pointer;padding:4px;">✕</button>
     </div>
 
     <div style="padding:18px;display:flex;flex-direction:column;gap:14px;">
       <div>
-        <label style="display:block;font-size:12px;color:var(--vela-fg-muted, #94a3b8);margin-bottom:6px;">Template name</label>
-        <input type="text" class="input-name" placeholder="Template name (e.g. Clean View)" style="width:100%;box-sizing:border-box;padding:8px 12px;background:var(--vela-bg, #0f172a);border:1px solid var(--vela-border, #334155);border-radius:6px;color:inherit;font-size:13px;outline:none;" />
+        <label for="vela-template-name-input" style="display:block;font-size:12px;color:var(--vela-fg-muted, #94a3b8);margin-bottom:6px;">Template name</label>
+        <input id="vela-template-name-input" type="text" class="input-name" placeholder="Template name (e.g. Clean View)" style="width:100%;box-sizing:border-box;padding:8px 12px;background:var(--vela-bg, #0f172a);border:1px solid var(--vela-border, #334155);border-radius:6px;color:inherit;font-size:13px;outline:none;" />
       </div>
 
       <div style="display:flex;flex-direction:column;gap:8px;padding-top:4px;">
@@ -199,26 +189,26 @@ export function openSaveChartTemplateModal(currentConfig: any, onSaved?: (name: 
   const btnCancel = modal.querySelector('.btn-cancel') as HTMLButtonElement;
   const btnSave = modal.querySelector('.btn-save') as HTMLButtonElement;
 
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      close();
-    } else if (e.key === 'Enter' && document.activeElement === inputName) {
-      e.preventDefault();
-      btnSave.click();
-    }
-  };
-  const close = () => {
-    window.removeEventListener('keydown', onKey);
-    backdrop.remove();
-  };
-  window.addEventListener('keydown', onKey);
+  backdrop.appendChild(modal);
+  document.body.appendChild(backdrop);
+
+  const close = attachModalLifecycle({
+    id: 'vela-save-template-modal',
+    overlay: backdrop,
+    dialog: modal,
+    titleId: 'vela-save-template-title',
+    initialFocus: inputName,
+  });
 
   btnClose.onclick = close;
   btnCancel.onclick = close;
-  backdrop.onclick = (e) => {
-    if (e.target === backdrop) close();
-  };
+
+  inputName.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      btnSave.click();
+    }
+  });
 
   btnSave.onclick = () => {
     const name = inputName.value.trim();
@@ -238,10 +228,6 @@ export function openSaveChartTemplateModal(currentConfig: any, onSaved?: (name: 
     close();
     onSaved?.(name);
   };
-
-  backdrop.appendChild(modal);
-  document.body.appendChild(backdrop);
-  inputName.focus();
 }
 
 // Bind to window for patched Vela SettingsDialog access

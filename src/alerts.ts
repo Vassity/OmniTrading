@@ -1,4 +1,23 @@
 import type { VelaWorkspace } from '@luxalgo/vela/workspace';
+import { escapeHtml } from './utils/html';
+import { attachModalLifecycle } from './ui/modal';
+
+let sharedAudioCtx: AudioContext | null = null;
+function getAudioContext(): AudioContext | null {
+  try {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+      sharedAudioCtx = new AudioCtx();
+    }
+    if (sharedAudioCtx.state === 'suspended') {
+      void sharedAudioCtx.resume().catch(() => {});
+    }
+    return sharedAudioCtx;
+  } catch {
+    return null;
+  }
+}
 
 export interface PriceAlert {
   id: string;
@@ -187,9 +206,8 @@ export function getAlertsSettings(): AlertsSettings {
  */
 function playSynthesizedAlertChime(effVol: number = 0.8): void {
   try {
-    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    const ctx = getAudioContext();
+    if (!ctx) return;
 
     const masterGain = ctx.createGain();
     masterGain.gain.setValueAtTime(0.35 * Math.max(0, Math.min(1, effVol)), ctx.currentTime);
@@ -282,9 +300,12 @@ export function playExecutionSound(soundType: string = 'default', volume?: numbe
 
 function playSynthesizedExecutionSound(soundType: string = 'default', effVol: number = 0.7): void {
   try {
-    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    const ctx = getAudioContext();
+    if (!ctx) return;
+
+    const masterGain = ctx.createGain();
+    masterGain.gain.setValueAtTime(0.35 * Math.max(0, Math.min(1, effVol)), ctx.currentTime);
+    masterGain.connect(ctx.destination);
 
     const s = String(soundType || 'default').toLowerCase();
     const now = ctx.currentTime;
@@ -438,14 +459,15 @@ export function showOmniAlertPopup(
   const directionText =
     alert.direction === 'above' ? 'Crossing Above' : 'Crossing Below';
 
+  const safeSymbol = escapeHtml(alert.symbol);
   popup.innerHTML = `
     <div class="omni-alert-popup-head">
       <div style="display:flex; align-items:center; gap:8px;">
         <span class="omni-alert-icon">🔔</span>
-        <span class="omni-alert-sym">${alert.symbol}</span>
+        <span class="omni-alert-sym">${safeSymbol}</span>
         <span class="omni-alert-badge">ALERT TRIGGERED</span>
       </div>
-      <button type="button" class="omni-alert-close" title="Dismiss">✕</button>
+      <button type="button" class="omni-alert-close" aria-label="Dismiss alert" title="Dismiss">✕</button>
     </div>
     <div class="omni-alert-popup-body">
       <div class="omni-alert-desc">
@@ -502,25 +524,24 @@ export function openAlertEditPrompt(
   workspace: VelaWorkspace,
   toast?: (msg: string) => void,
 ): void {
-  const existing = document.getElementById('omni-alert-edit-modal');
-  existing?.remove();
-
   const modal = document.createElement('div');
-  modal.id = 'omni-alert-edit-modal';
   modal.className = 'ct-overlay';
+  const card = document.createElement('div');
+  card.className = 'ct-card';
+  card.style.maxWidth = '380px';
 
-  modal.innerHTML = `
-    <div class="ct-card" style="max-width: 380px;">
+  card.innerHTML = `
       <header class="ct-head">
         <div class="ct-mark" style="background: linear-gradient(135deg, #f59e0b, #ef4444);">⏰</div>
         <div>
-          <h1>Edit Alert Price</h1>
-          <p>${alert.symbol} alert target</p>
+          <h1 id="omni-alert-edit-title">Edit Alert Price</h1>
+          <p>${escapeHtml(alert.symbol)} alert target</p>
         </div>
       </header>
       <div style="margin: 18px 0; display:flex; flex-direction:column; gap:8px;">
-        <label style="font-size:12px; color:#94a3b8; font-weight:600;">Target Price</label>
+        <label for="omni-edit-price-val" style="font-size:12px; color:var(--vela-fg-muted, #94a3b8); font-weight:600;">Target Price</label>
         <input type="number" step="0.00001" id="omni-edit-price-val" class="alert-price-input" value="${alert.targetPrice.toFixed(5)}" style="width:100%; font-size:14px; padding:8px 12px;" />
+        <div class="omni-edit-error" role="alert" style="font-size:11px; color:#ef4444; min-height:14px;"></div>
       </div>
       <footer class="ct-actions" style="display:flex; justify-content:space-between; align-items:center;">
         <button type="button" class="ct-btn ct-btn-danger btn-del">Remove</button>
@@ -529,22 +550,34 @@ export function openAlertEditPrompt(
           <button type="button" class="ct-btn ct-btn-primary btn-save">Save</button>
         </div>
       </footer>
-    </div>
   `;
 
-  modal.querySelector('.btn-cancel')?.addEventListener('click', () => modal.remove());
+  modal.appendChild(card);
+  document.body.appendChild(modal);
 
-  modal.querySelector('.btn-del')?.addEventListener('click', () => {
-    removeAlert(alert.id, workspace);
-    toast?.(`Alert for ${alert.symbol} removed`);
-    modal.remove();
+  const input = card.querySelector('#omni-edit-price-val') as HTMLInputElement;
+  const errEl = card.querySelector('.omni-edit-error') as HTMLElement;
+  const close = attachModalLifecycle({
+    id: 'omni-alert-edit-modal',
+    overlay: modal,
+    dialog: card,
+    titleId: 'omni-alert-edit-title',
+    initialFocus: input,
   });
 
-  modal.querySelector('.btn-save')?.addEventListener('click', () => {
-    const input = modal.querySelector('#omni-edit-price-val') as HTMLInputElement;
+  card.querySelector('.btn-cancel')?.addEventListener('click', close);
+
+  card.querySelector('.btn-del')?.addEventListener('click', () => {
+    removeAlert(alert.id, workspace);
+    toast?.(`Alert for ${alert.symbol} removed`);
+    close();
+  });
+
+  card.querySelector('.btn-save')?.addEventListener('click', () => {
     const newPrice = parseFloat(input.value);
-    if (isNaN(newPrice) || newPrice <= 0) {
-      window.alert('Please enter a valid price.');
+    if (!Number.isFinite(newPrice) || newPrice <= 0) {
+      errEl.textContent = 'Please enter a valid positive price.';
+      input.focus();
       return;
     }
     updateAlertPrice(alert.id, newPrice);
@@ -569,10 +602,8 @@ export function openAlertEditPrompt(
       });
     }
     toast?.(`🔔 Alert updated to ${newPrice.toFixed(5)}`);
-    modal.remove();
+    close();
   });
-
-  document.body.appendChild(modal);
 }
 
 /**
@@ -685,13 +716,25 @@ export function wireCellAlerts(
           }
           dragDebounceTimer = setTimeout(() => {
             dragDebounceTimer = null;
-            saveAlerts(alerts);
+            // Re-read current alert list so deleted alerts are never resurrected!
+            const latestList = getAlerts();
+            const latestAlert = latestList.find((a) => a.id === alert.id);
+            if (!latestAlert) return;
+            latestAlert.targetPrice = newPrice;
+            latestAlert.triggered = false;
+            const latestCur = symbolLastPrices.get(latestAlert.symbol);
+            if (latestCur !== undefined) {
+              latestAlert.direction = newPrice >= latestCur ? 'above' : 'below';
+            }
+            if (drawing.text?.color) latestAlert.textColor = drawing.text.color;
+            if (drawing.style?.lineColor) latestAlert.lineColor = drawing.style.lineColor;
+            saveAlerts(latestList);
             try {
               chart.drawings.update(id, {
-                style: { lineColor: alert.lineColor || drawing.style?.lineColor || '#22d3a5', lineWidth: drawing.style?.lineWidth ?? 1, lineStyle: drawing.style?.lineStyle ?? 'dotted' },
+                style: { lineColor: latestAlert.lineColor || drawing.style?.lineColor || '#22d3a5', lineWidth: drawing.style?.lineWidth ?? 1, lineStyle: drawing.style?.lineStyle ?? 'dotted' },
                 text: {
-                  value: `⏰ ${alert.symbol} (${newPrice.toFixed(5)})`,
-                  color: alert.textColor || alert.lineColor || '#22d3a5',
+                  value: `⏰ ${latestAlert.symbol} (${newPrice.toFixed(5)})`,
+                  color: latestAlert.textColor || latestAlert.lineColor || '#22d3a5',
                   size: drawing.text?.size ?? 'small',
                   hAlign: 'right',
                   vAlign: 'center',
@@ -757,9 +800,9 @@ function showFloatingAlertPill(
   pill.className = 'omni-alert-inline-pill';
   pill.innerHTML = `
     <span class="omni-pill-icon">⏰</span>
-    <span class="omni-pill-text">${alert.symbol} ${alert.targetPrice.toFixed(5)}</span>
-    <button type="button" class="omni-pill-btn omni-pill-edit" title="Edit Price">⚙️</button>
-    <button type="button" class="omni-pill-btn omni-pill-del" title="Remove Alert">✕</button>
+    <span class="omni-pill-text">${escapeHtml(alert.symbol)} ${alert.targetPrice.toFixed(5)}</span>
+    <button type="button" class="omni-pill-btn omni-pill-edit" aria-label="Edit Alert Price" title="Edit Price">⚙️</button>
+    <button type="button" class="omni-pill-btn omni-pill-del" aria-label="Remove Alert" title="Remove Alert">✕</button>
   `;
 
   pill.querySelector('.omni-pill-edit')?.addEventListener('click', (e) => {
@@ -784,72 +827,90 @@ export function openManageAlertsModal(
   workspace: VelaWorkspace,
   toast: (msg: string) => void,
 ): void {
-  const existing = document.getElementById('vela-alerts-modal');
-  existing?.remove();
-
   const modal = document.createElement('div');
-  modal.id = 'vela-alerts-modal';
   modal.className = 'ct-overlay';
+  const card = document.createElement('div');
+  card.className = 'ct-card';
+  card.style.maxWidth = '540px';
+  modal.appendChild(card);
+  document.body.appendChild(modal);
+
+  const close = attachModalLifecycle({
+    id: 'vela-alerts-modal',
+    overlay: modal,
+    dialog: card,
+    titleId: 'omni-alerts-modal-title',
+  });
+
+  let clearConfirmArmed = false;
 
   const renderContent = () => {
     const alerts = getAlerts();
 
     const rowsHtml =
       alerts.length === 0
-        ? `<div style="text-align:center; padding:30px 10px; color:#94a3b8; font-size:13px;">
-            No active alerts.<br />Right-click anywhere on a chart or press <kbd style="background:#1e293b; padding:2px 6px; border-radius:4px;">Alt+A</kbd> to place an alert line at your mouse cursor.
+        ? `<div style="text-align:center; padding:30px 10px; color:var(--vela-fg-muted, #94a3b8); font-size:13px;">
+            No active alerts.<br />Right-click anywhere on a chart or press <kbd style="background:var(--vela-surface-sunken, #1e293b); padding:2px 6px; border-radius:4px;">Alt+A</kbd> to place an alert line at your mouse cursor.
           </div>`
         : alerts
             .map((alert) => {
               const statusClass = alert.triggered ? 'status-triggered' : 'status-active';
               const statusText = alert.triggered ? 'TRIGGERED' : 'ACTIVE';
+              const safeId = escapeHtml(alert.id);
               return `
-              <div class="alert-item-row" data-id="${alert.id}">
+              <div class="alert-item-row" data-id="${safeId}">
                 <div style="display:flex; align-items:center; gap:10px;">
-                  <strong style="font-size:14px; letter-spacing:0.04em;">${alert.symbol}</strong>
+                  <strong style="font-size:14px; letter-spacing:0.04em;">${escapeHtml(alert.symbol)}</strong>
                   <span class="alert-chip ${statusClass}">${statusText}</span>
                 </div>
                 <div style="display:flex; align-items:center; gap:8px;">
-                  <input type="number" step="0.00001" class="alert-price-input" value="${alert.targetPrice.toFixed(5)}" style="width:110px;" />
+                  <input type="number" step="0.00001" class="alert-price-input" aria-label="Target price for ${escapeHtml(alert.symbol)}" value="${alert.targetPrice.toFixed(5)}" style="width:110px;" />
                   <button type="button" class="ct-btn ct-btn-ghost btn-save-price" style="padding:4px 8px; font-size:11px;" title="Update Price">Save</button>
-                  <button type="button" class="ct-btn ct-btn-danger btn-del-alert" style="padding:4px 8px; font-size:11px;" title="Delete Alert">✕</button>
+                  <button type="button" class="ct-btn ct-btn-danger btn-del-alert" style="padding:4px 8px; font-size:11px;" aria-label="Delete alert" title="Delete Alert">✕</button>
                 </div>
               </div>
             `;
             })
             .join('');
 
-    modal.innerHTML = `
-      <div class="ct-card" style="max-width: 540px;">
+    card.innerHTML = `
         <header class="ct-head">
           <div class="ct-mark" style="background: linear-gradient(135deg, #f59e0b, #ef4444);">🔔</div>
           <div>
-            <h1>Price Alerts &amp; Alarms</h1>
+            <h1 id="omni-alerts-modal-title">Price Alerts &amp; Alarms</h1>
             <p>Precision price crossing alerts with audio playback.</p>
           </div>
         </header>
+
+        <div class="omni-alerts-error" role="alert" style="font-size:12px; color:#ef4444; min-height:0; margin-bottom:6px;"></div>
 
         <div style="max-height: 340px; overflow-y: auto; display:flex; flex-direction:column; gap:8px; margin-bottom:18px;">
           ${rowsHtml}
         </div>
 
-        <footer class="ct-actions" style="display:flex; justify-content:space-between; align-items:center;">
+        <footer class="ct-actions" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
           <button type="button" class="ct-btn ct-btn-ghost btn-test-sound" style="color:#f59e0b;">🔊 Test Sound</button>
-          <div style="display:flex; gap:8px;">
-            <button type="button" class="ct-btn ct-btn-ghost btn-clear-all" style="color:#ef4444;">Clear All</button>
+          <div style="display:flex; gap:8px; align-items:center;">
+            ${
+              clearConfirmArmed
+                ? `<span style="font-size:11px; color:#ef4444;">Clear all?</span>
+                   <button type="button" class="ct-btn ct-btn-danger btn-confirm-clear-all" style="padding:4px 10px; font-size:11px;">Yes</button>
+                   <button type="button" class="ct-btn ct-btn-ghost btn-abort-clear-all" style="padding:4px 10px; font-size:11px;">No</button>`
+                : `<button type="button" class="ct-btn ct-btn-ghost btn-clear-all" style="color:#ef4444;">Clear All</button>`
+            }
             <button type="button" class="ct-btn ct-btn-primary btn-close">Done</button>
           </div>
         </footer>
-      </div>
     `;
 
-    // Wire buttons
-    modal.querySelector('.btn-test-sound')?.addEventListener('click', () => {
+    const errEl = card.querySelector('.omni-alerts-error') as HTMLElement;
+
+    card.querySelector('.btn-test-sound')?.addEventListener('click', () => {
       playOmniAlertSound();
       toast('Playing alert sound...');
     });
 
-    modal.querySelectorAll('.alert-item-row').forEach((row) => {
+    card.querySelectorAll('.alert-item-row').forEach((row) => {
       const id = row.getAttribute('data-id');
       const input = row.querySelector('.alert-price-input') as HTMLInputElement;
       const saveBtn = row.querySelector('.btn-save-price') as HTMLButtonElement;
@@ -857,10 +918,12 @@ export function openManageAlertsModal(
 
       saveBtn.addEventListener('click', () => {
         const newPrice = parseFloat(input.value);
-        if (isNaN(newPrice) || newPrice <= 0) {
-          window.alert('Please enter a valid positive price.');
+        if (!Number.isFinite(newPrice) || newPrice <= 0) {
+          errEl.textContent = 'Please enter a valid positive price.';
+          input.focus();
           return;
         }
+        errEl.textContent = '';
         if (id) {
           updateAlertPrice(id, newPrice);
           const alert = getAlerts().find((a) => a.id === id);
@@ -899,20 +962,26 @@ export function openManageAlertsModal(
       });
     });
 
-    modal.querySelector('.btn-clear-all')?.addEventListener('click', () => {
-      if (confirm('Clear all price alerts?')) {
-        const all = getAlerts();
-        all.forEach((a) => removeAlert(a.id, workspace));
-        toast('All alerts cleared.');
-        renderContent();
-      }
+    card.querySelector('.btn-clear-all')?.addEventListener('click', () => {
+      clearConfirmArmed = true;
+      renderContent();
+    });
+    card.querySelector('.btn-abort-clear-all')?.addEventListener('click', () => {
+      clearConfirmArmed = false;
+      renderContent();
+    });
+    card.querySelector('.btn-confirm-clear-all')?.addEventListener('click', () => {
+      clearConfirmArmed = false;
+      const all = getAlerts();
+      all.forEach((a) => removeAlert(a.id, workspace));
+      toast('All alerts cleared.');
+      renderContent();
     });
 
-    modal.querySelector('.btn-close')?.addEventListener('click', () => modal.remove());
+    card.querySelector('.btn-close')?.addEventListener('click', close);
   };
 
   renderContent();
-  document.body.appendChild(modal);
 }
 
 /**
@@ -944,10 +1013,12 @@ export function initAlertsWorkspaceWiring(workspace: VelaWorkspace): void {
     });
   };
 
-  // 2. Visibility toggle handler
+  // 2. Visibility toggle handler (don't overwrite drawingId across multiple cells without saving)
   (window as any).__velaSetAlertLinesVisible = (visible: boolean) => {
     const alerts = getAlerts();
-    workspace.cells().forEach((cell) => {
+    const cells = workspace.cells();
+    let changed = false;
+    cells.forEach((cell, idx) => {
       alerts.forEach((a) => {
         if (a.drawingId) {
           try {
@@ -955,9 +1026,11 @@ export function initAlertsWorkspaceWiring(workspace: VelaWorkspace): void {
               const all = cell.chart.drawings.all();
               const existing = all.find((d: any) => d.id === a.drawingId);
               if (!existing) {
-                const alSettings = getAlertsSettings();
                 const d = createOmniAlertDrawing(cell.chart, a.symbol, a.targetPrice);
-                if (d) a.drawingId = d.id;
+                if (d && idx === 0) {
+                  a.drawingId = d.id;
+                  changed = true;
+                }
               }
             } else {
               cell.chart.drawings.remove(a.drawingId);
@@ -966,24 +1039,36 @@ export function initAlertsWorkspaceWiring(workspace: VelaWorkspace): void {
         }
       });
     });
+    if (changed) saveAlerts(alerts);
   };
 
-  // 3. Filter active alerts handler
+  // 3. Filter active alerts handler (prevent duplicate drawings)
   (window as any).__velaFilterActiveAlerts = (onlyActive: boolean) => {
     const alerts = getAlerts();
-    workspace.cells().forEach((cell) => {
+    const cells = workspace.cells();
+    let changed = false;
+    cells.forEach((cell, idx) => {
       alerts.forEach((a) => {
         if (a.drawingId && a.triggered) {
           try {
             if (onlyActive) {
               cell.chart.drawings.remove(a.drawingId);
             } else {
-              createOmniAlertDrawing(cell.chart, a.symbol, a.targetPrice);
+              const all = cell.chart.drawings.all();
+              const existing = all.find((d: any) => d.id === a.drawingId);
+              if (!existing) {
+                const d = createOmniAlertDrawing(cell.chart, a.symbol, a.targetPrice);
+                if (d && idx === 0) {
+                  a.drawingId = d.id;
+                  changed = true;
+                }
+              }
             }
           } catch {}
         }
       });
     });
+    if (changed) saveAlerts(alerts);
   };
 
   // 4. Sound preview helpers

@@ -13,6 +13,7 @@ import {
   getAllThemes,
   BUILTIN_THEMES,
 } from './theme';
+import { isPlainObject, readJsonStorage, writeJsonStorage } from './utils/storage';
 
 // Register custom layouts so Vela natively handles 1, 2, 3, 4, 5, 6, 7, 8 charts
 try {
@@ -73,13 +74,39 @@ export interface SavedLayoutEntry {
   activeChartState?: any;
 }
 
-export function getSavedLayouts(): SavedLayoutEntry[] {
+function layoutIdForCount(count: number): string {
+  if (count <= 1) return '1';
+  if (count === 2) return '2h';
+  if (count === 3) return '3h';
+  if (count === 4) return '4';
+  if (count === 5) return '5';
+  if (count === 6) return '6';
+  if (count === 7) return '7';
+  return '8';
+}
+
+function persistWorkspaceState(ws: any): void {
   try {
-    const raw = localStorage.getItem(LAYOUTS_STORAGE_KEY);
-    return raw ? JSON.parse(raw) : [];
+    ws?.persistNow?.();
+    if (typeof (window as any).__omniAutoSave === 'function') {
+      (window as any).__omniAutoSave();
+    }
   } catch {
-    return [];
+    /* ignore */
   }
+}
+
+function cloneJson<T>(value: T): T {
+  if (typeof structuredClone === 'function') {
+    return structuredClone(value);
+  }
+  return JSON.parse(JSON.stringify(value));
+}
+
+export function getSavedLayouts(): SavedLayoutEntry[] {
+  const raw = readJsonStorage<unknown>(LAYOUTS_STORAGE_KEY, []);
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((l): l is SavedLayoutEntry => isPlainObject(l) && typeof l.name === 'string');
 }
 
 export function saveLayout(
@@ -101,12 +128,12 @@ export function saveLayout(
     state,
     activeChartState,
   });
-  localStorage.setItem(LAYOUTS_STORAGE_KEY, JSON.stringify(layouts));
+  writeJsonStorage(LAYOUTS_STORAGE_KEY, layouts);
 }
 
 export function deleteLayout(name: string): void {
   const layouts = getSavedLayouts().filter((l) => l.name !== name);
-  localStorage.setItem(LAYOUTS_STORAGE_KEY, JSON.stringify(layouts));
+  writeJsonStorage(LAYOUTS_STORAGE_KEY, layouts);
 }
 
 export function loadLayout(
@@ -128,10 +155,11 @@ export function loadLayout(
       if (rest.rendererConfig?.grid) {
         workspace.active.chart.renderer.applyConfig({ grid: rest.rendererConfig.grid });
       }
+      persistWorkspaceState(workspace);
       return true;
     }
 
-    const stateToApply = JSON.parse(JSON.stringify(found.state));
+    const stateToApply = cloneJson(found.state);
 
     // Never force focus to switch away
     if (currentActiveId && stateToApply.charts?.some((c: any) => c.id === currentActiveId)) {
@@ -163,12 +191,7 @@ export function loadLayout(
       workspace.setActiveCell(currentActiveId);
     }
 
-    try {
-      (workspace as any).persistNow?.();
-      if (typeof (window as any).__omniAutoSave === 'function') {
-        (window as any).__omniAutoSave();
-      }
-    } catch {}
+    persistWorkspaceState(workspace);
 
     return true;
   } catch (err) {
@@ -216,12 +239,7 @@ export function applyCleanView(workspace: VelaWorkspace, target: 'active' | 'all
     }
   });
 
-  try {
-    (workspace as any).persistNow?.();
-    if (typeof (window as any).__omniAutoSave === 'function') {
-      (window as any).__omniAutoSave();
-    }
-  } catch {}
+  persistWorkspaceState(workspace);
 }
 
 /**
@@ -240,12 +258,7 @@ export function toggleGridlines(workspace: VelaWorkspace): boolean {
         horzLines: { visible: next },
       },
     });
-    try {
-      (workspace as any).persistNow?.();
-      if (typeof (window as any).__omniAutoSave === 'function') {
-        (window as any).__omniAutoSave();
-      }
-    } catch {}
+    persistWorkspaceState(workspace);
     return next;
   } catch {
     return false;
@@ -307,21 +320,16 @@ export function addChartCell(
 
   try {
     // 1. Next layout progression (strictly 1 to 8 charts)
-    let targetLayout = '2h';
-    if (currentCount === 1) targetLayout = '2h';
-    else if (currentCount === 2) targetLayout = '3h';
-    else if (currentCount === 3) targetLayout = '4';
-    else if (currentCount === 4) targetLayout = '5';
-    else if (currentCount === 5) targetLayout = '6';
-    else if (currentCount === 6) targetLayout = '7';
-    else if (currentCount === 7) targetLayout = '8';
-    else targetLayout = '8';
+    const targetLayout = layoutIdForCount(Math.min(8, currentCount + 1));
 
     // 2. Identify source cell
     const sourceCell =
       (sourceCellId ? ws.cell(sourceCellId) : null) || workspace.active || currentCells[0];
-    const sourceSymbol = sourceCell?.symbol || 'BTCUSDT';
-    const sourceTf = sourceCell?.timeframe || '240';
+    if (!sourceCell) {
+      return null;
+    }
+    const sourceSymbol = sourceCell.symbol || 'BTCUSDT';
+    const sourceTf = sourceCell.timeframe || '240';
 
     // 3. Find unique new cell ID
     const usedIds = new Set([
@@ -343,7 +351,7 @@ export function addChartCell(
     const sourceGridlines = sourceCell?.chart?.renderer?.get?.('gridlines');
 
     const seedIndicators = activeState?.indicators
-      ? JSON.parse(JSON.stringify(activeState.indicators))
+      ? cloneJson(activeState.indicators)
       : { natives: [], manifest: [] };
 
     // If no Pine engine is present, filter out pine indicators to avoid unhandled engine errors
@@ -467,17 +475,11 @@ export function addChartCell(
     // 10. Readjust and refresh
     ws.syncCellPresentation?.();
     ws.refreshCellControls?.();
-    window.dispatchEvent(new Event('resize'));
-    setTimeout(() => {
+    requestAnimationFrame(() => {
       window.dispatchEvent(new Event('resize'));
-    }, 50);
+    });
 
-    try {
-      ws.persistNow?.();
-      if (typeof (window as any).__omniAutoSave === 'function') {
-        (window as any).__omniAutoSave();
-      }
-    } catch {}
+    persistWorkspaceState(ws);
 
     if (onToast) {
       onToast(`Duplicated ${sourceSymbol} (${sourceTf}) with all settings`);
@@ -619,14 +621,7 @@ export function closeCell(
 
     // 6. Calculate new layout for surviving count (strictly 1 to 7)
     const survivingCount = Math.min(7, Math.max(1, remainingIds.length));
-    let targetLayout = '1';
-    if (survivingCount <= 1) targetLayout = '1';
-    else if (survivingCount === 2) targetLayout = '2h';
-    else if (survivingCount === 3) targetLayout = '3h';
-    else if (survivingCount === 4) targetLayout = '4';
-    else if (survivingCount === 5) targetLayout = '5';
-    else if (survivingCount === 6) targetLayout = '6';
-    else if (survivingCount === 7) targetLayout = '7';
+    const targetLayout = layoutIdForCount(survivingCount);
 
     // 7. Apply layout
     ws.setLayout(targetLayout);
@@ -648,17 +643,11 @@ export function closeCell(
     // 10. Readjust and refresh
     ws.syncCellPresentation?.();
     ws.refreshCellControls?.();
-    window.dispatchEvent(new Event('resize'));
-    setTimeout(() => {
+    requestAnimationFrame(() => {
       window.dispatchEvent(new Event('resize'));
-    }, 50);
+    });
 
-    try {
-      ws.persistNow?.();
-      if (typeof (window as any).__omniAutoSave === 'function') {
-        (window as any).__omniAutoSave();
-      }
-    } catch {}
+    persistWorkspaceState(ws);
 
     if (onToast) {
       onToast(`Closed ${targetSymbol} — Remaining charts active`);
@@ -768,12 +757,7 @@ export function applyQuadThemePaletteLayout(
     ws.refreshCellControls?.();
     window.dispatchEvent(new Event('resize'));
 
-    try {
-      ws.persistNow?.();
-      if (typeof (window as any).__omniAutoSave === 'function') {
-        (window as any).__omniAutoSave();
-      }
-    } catch {}
+    persistWorkspaceState(ws);
 
     if (onNotify) {
       onNotify('Loaded Quad Layout (2 Light Themes, 2 Dark Themes)');
@@ -853,12 +837,7 @@ export function applyOrderFlowQuadLayout(
     ws.refreshCellControls?.();
     window.dispatchEvent(new Event('resize'));
 
-    try {
-      ws.persistNow?.();
-      if (typeof (window as any).__omniAutoSave === 'function') {
-        (window as any).__omniAutoSave();
-      }
-    } catch {}
+    persistWorkspaceState(ws);
 
     if (onNotify) {
       onNotify('Loaded Order Flow Quad Layout (Candles, Heatmap, Footprint, Tick)');

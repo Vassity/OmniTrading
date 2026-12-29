@@ -21,23 +21,15 @@
 import { BrokerRegistry } from '../brokers/registry';
 import type { Position } from '../brokers/types';
 import type { VelaWorkspace } from '@luxalgo/vela/workspace';
+import { normalizeSymbol, symbolsMatch, inferLotSize, quoteToUsdFactor } from '../utils/symbol';
+import { attachModalLifecycle } from './modal';
 
 function cleanSymbol(sym: string): string {
-  let s = String(sym || '').toUpperCase().trim();
-  if (s.includes(':')) s = s.split(':').pop() || s;
-  return s.replace(/[^A-Z0-9]/g, '');
+  return normalizeSymbol(sym);
 }
 
 function matchSymbol(posSymbol: string, cellSymbol: string): boolean {
-  const p = cleanSymbol(posSymbol);
-  const c = cleanSymbol(cellSymbol);
-  if (!p || !c) return false;
-  if (p === c) return true;
-  if (p.includes(c) || c.includes(p)) return true;
-  const cBase = c.replace(/(USDT|USD|PERP)$/, '');
-  const pBase = p.replace(/(USDT|USD|PERP)$/, '');
-  if (cBase && pBase && (cBase === pBase || cBase.includes(pBase) || pBase.includes(cBase))) return true;
-  return false;
+  return symbolsMatch(posSymbol, cellSymbol, true);
 }
 
 export function calculateEstBracketPnL(
@@ -48,16 +40,10 @@ export function calculateEstBracketPnL(
   side: 'buy' | 'sell',
 ): number {
   const diff = side === 'buy' ? targetPrice - entryPrice : entryPrice - targetPrice;
-  const clean = cleanSymbol(symbol);
-  const isJpy = clean.endsWith('JPY');
-  const isForex =
-    clean.length === 6 &&
-    (clean.endsWith('USD') || clean.endsWith('JPY') || clean.startsWith('EUR') || clean.startsWith('GBP'));
-  const lotSize = isForex ? 100000 : clean === 'XAUUSD' ? 100 : clean === 'USOIL' ? 1000 : 1;
-  let pnl = diff * volume * lotSize;
-  if (isJpy && targetPrice > 0) {
-    pnl = pnl / targetPrice;
-  }
+  const lotSize = inferLotSize(symbol);
+  const raw = diff * volume * lotSize;
+  const fxFactor = quoteToUsdFactor(symbol, targetPrice);
+  const pnl = fxFactor !== null ? raw * fxFactor : raw;
   return Number(pnl.toFixed(2));
 }
 
@@ -79,13 +65,10 @@ export function saveTagAlignment(align: TagAlignment): void {
 }
 
 export function openTagAlignmentModal(onSelect?: (align: TagAlignment) => void): void {
-  const existing = document.getElementById('omni-tpsl-alignment-modal');
-  existing?.remove();
-
   const currentAlign = getSavedTagAlignment();
 
   const backdrop = document.createElement('div');
-  backdrop.id = 'omni-tpsl-alignment-modal';
+  backdrop.className = 'ct-overlay';
   backdrop.style.cssText = `
     position: fixed;
     inset: 0;
@@ -96,98 +79,98 @@ export function openTagAlignmentModal(onSelect?: (align: TagAlignment) => void):
     align-items: center;
     justify-content: center;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-    color: #e2e8f0;
+    color: var(--vela-fg, var(--ct-text));
   `;
 
   const modal = document.createElement('div');
   modal.style.cssText = `
-    background: #131722;
-    border: 1px solid #2a2e39;
+    background: var(--vela-surface-elev, var(--ct-panel));
+    border: 1px solid var(--vela-border, var(--ct-border));
     border-radius: 12px;
     width: 460px;
     max-width: 92vw;
-    box-shadow: 0 20px 40px rgba(0, 0, 0, 0.7);
+    box-shadow: 0 20px 40px rgba(0, 0, 0, 0.45);
     overflow: hidden;
     animation: omni-fade-in 0.15s ease-out;
   `;
 
   modal.innerHTML = `
-    <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid #2a2e39;">
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid var(--vela-border, var(--ct-border));">
       <div style="display:flex;align-items:center;gap:10px;">
-        <svg viewBox="0 0 16 16" width="20" height="20" fill="none" stroke="#22d3a5" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <svg viewBox="0 0 16 16" width="20" height="20" fill="none" stroke="var(--vela-accent, #22d3a5)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M2.5 8.5L8.5 2.5H13.5V7.5L7.5 13.5L2.5 8.5Z"/>
-          <circle cx="10.5" cy="5.5" r="1" fill="#22d3a5"/>
+          <circle cx="10.5" cy="5.5" r="1" fill="var(--vela-accent, #22d3a5)"/>
         </svg>
-        <div style="font-size:15px;font-weight:700;color:#f8fafc;letter-spacing:0.3px;">TP / SL Tags Position</div>
+        <h2 id="omni-tpsl-modal-title" style="margin:0;font-size:15px;font-weight:700;color:var(--vela-fg-bright, var(--ct-text));letter-spacing:0.3px;">TP / SL Tags Position</h2>
       </div>
-      <button id="omni-tpsl-modal-close" style="background:none;border:none;color:#94a3b8;font-size:20px;cursor:pointer;padding:4px 8px;border-radius:4px;line-height:1;">&times;</button>
+      <button type="button" id="omni-tpsl-modal-close" aria-label="Close TP/SL alignment dialog" style="background:none;border:none;color:var(--vela-fg-muted, var(--ct-muted));font-size:20px;cursor:pointer;padding:4px 8px;border-radius:4px;line-height:1;">&times;</button>
     </div>
 
     <div style="padding:20px;display:flex;flex-direction:column;gap:12px;">
-      <div style="font-size:12px;color:#94a3b8;margin-bottom:4px;line-height:1.4;">
+      <div style="font-size:12px;color:var(--vela-fg-muted, var(--ct-muted));margin-bottom:4px;line-height:1.4;">
         Select where Take Profit, Stop Loss, and Entry badges are displayed along the chart lines:
       </div>
 
-      <!-- Option: Left (Default) -->
-      <div class="omni-align-option" data-align="left" style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border:1px solid ${currentAlign === 'left' ? '#22d3a5' : '#2a2e39'};background:${currentAlign === 'left' ? 'rgba(34,211,165,0.08)' : '#1a1e29'};border-radius:8px;cursor:pointer;transition:all 0.15s ease;">
+      <label class="omni-align-option" data-align="left" style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border:1px solid ${currentAlign === 'left' ? 'var(--vela-accent, #22d3a5)' : 'var(--vela-border, var(--ct-border))'};background:${currentAlign === 'left' ? 'rgba(34,211,165,0.08)' : 'var(--vela-surface-sunken, var(--ct-bg))'};border-radius:8px;cursor:pointer;transition:all 0.15s ease;">
         <div style="display:flex;align-items:center;gap:12px;">
           <input type="radio" name="omni-tag-align" value="left" ${currentAlign === 'left' ? 'checked' : ''} style="accent-color:#22d3a5;cursor:pointer;margin:0;width:16px;height:16px;">
           <div>
             <div style="display:flex;align-items:center;gap:6px;">
-              <span style="font-weight:600;font-size:13px;color:#f8fafc;">All the way to the Left</span>
-              <span style="font-size:10px;font-weight:700;background:rgba(34,211,165,0.2);color:#22d3a5;padding:1px 5px;border-radius:3px;">DEFAULT</span>
+              <span style="font-weight:600;font-size:13px;color:var(--vela-fg-bright, var(--ct-text));">All the way to the Left</span>
+              <span style="font-size:10px;font-weight:700;background:rgba(34,211,165,0.2);color:var(--vela-accent, #22d3a5);padding:1px 5px;border-radius:3px;">DEFAULT</span>
             </div>
-            <div style="font-size:11.5px;color:#94a3b8;margin-top:2px;">Tags pinned on the left side of the chart line (left: 20px)</div>
+            <div style="font-size:11.5px;color:var(--vela-fg-muted, var(--ct-muted));margin-top:2px;">Tags pinned on the left side of the chart line (left: 20px)</div>
           </div>
         </div>
-        <div style="display:inline-flex;align-items:center;padding:2px 8px;background:rgba(8,153,129,0.2);border:1px solid #08998188;border-radius:4px;font-size:10px;color:#22d3a5;font-weight:700;font-family:monospace;">
+        <div style="display:inline-flex;align-items:center;padding:2px 8px;background:rgba(8,153,129,0.2);border:1px solid #08998188;border-radius:4px;font-size:10px;color:var(--vela-accent, #22d3a5);font-weight:700;font-family:monospace;">
           TP +$15.00
         </div>
-      </div>
+      </label>
 
-      <!-- Option: Middle -->
-      <div class="omni-align-option" data-align="middle" style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border:1px solid ${currentAlign === 'middle' ? '#22d3a5' : '#2a2e39'};background:${currentAlign === 'middle' ? 'rgba(34,211,165,0.08)' : '#1a1e29'};border-radius:8px;cursor:pointer;transition:all 0.15s ease;">
+      <label class="omni-align-option" data-align="middle" style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border:1px solid ${currentAlign === 'middle' ? 'var(--vela-accent, #22d3a5)' : 'var(--vela-border, var(--ct-border))'};background:${currentAlign === 'middle' ? 'rgba(34,211,165,0.08)' : 'var(--vela-surface-sunken, var(--ct-bg))'};border-radius:8px;cursor:pointer;transition:all 0.15s ease;">
         <div style="display:flex;align-items:center;gap:12px;">
           <input type="radio" name="omni-tag-align" value="middle" ${currentAlign === 'middle' ? 'checked' : ''} style="accent-color:#22d3a5;cursor:pointer;margin:0;width:16px;height:16px;">
           <div>
-            <span style="font-weight:600;font-size:13px;color:#f8fafc;">Middle</span>
-            <div style="font-size:11.5px;color:#94a3b8;margin-top:2px;">Tags centered directly on the chart line (center: 50%)</div>
+            <span style="font-weight:600;font-size:13px;color:var(--vela-fg-bright, var(--ct-text));">Middle</span>
+            <div style="font-size:11.5px;color:var(--vela-fg-muted, var(--ct-muted));margin-top:2px;">Tags centered directly on the chart line (center: 50%)</div>
           </div>
         </div>
-        <div style="display:inline-flex;align-items:center;padding:2px 8px;background:rgba(8,153,129,0.2);border:1px solid #08998188;border-radius:4px;font-size:10px;color:#22d3a5;font-weight:700;font-family:monospace;">
+        <div style="display:inline-flex;align-items:center;padding:2px 8px;background:rgba(8,153,129,0.2);border:1px solid #08998188;border-radius:4px;font-size:10px;color:var(--vela-accent, #22d3a5);font-weight:700;font-family:monospace;">
           TP +$15.00
         </div>
-      </div>
+      </label>
 
-      <!-- Option: Right -->
-      <div class="omni-align-option" data-align="right" style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border:1px solid ${currentAlign === 'right' ? '#22d3a5' : '#2a2e39'};background:${currentAlign === 'right' ? 'rgba(34,211,165,0.08)' : '#1a1e29'};border-radius:8px;cursor:pointer;transition:all 0.15s ease;">
+      <label class="omni-align-option" data-align="right" style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border:1px solid ${currentAlign === 'right' ? 'var(--vela-accent, #22d3a5)' : 'var(--vela-border, var(--ct-border))'};background:${currentAlign === 'right' ? 'rgba(34,211,165,0.08)' : 'var(--vela-surface-sunken, var(--ct-bg))'};border-radius:8px;cursor:pointer;transition:all 0.15s ease;">
         <div style="display:flex;align-items:center;gap:12px;">
           <input type="radio" name="omni-tag-align" value="right" ${currentAlign === 'right' ? 'checked' : ''} style="accent-color:#22d3a5;cursor:pointer;margin:0;width:16px;height:16px;">
           <div>
-            <span style="font-weight:600;font-size:13px;color:#f8fafc;">All the way to the Right</span>
-            <div style="font-size:11.5px;color:#94a3b8;margin-top:2px;">Tags placed on the right side next to the price scale (right: 70px)</div>
+            <span style="font-weight:600;font-size:13px;color:var(--vela-fg-bright, var(--ct-text));">All the way to the Right</span>
+            <div style="font-size:11.5px;color:var(--vela-fg-muted, var(--ct-muted));margin-top:2px;">Tags placed on the right side next to the price scale (right: 70px)</div>
           </div>
         </div>
-        <div style="display:inline-flex;align-items:center;padding:2px 8px;background:rgba(8,153,129,0.2);border:1px solid #08998188;border-radius:4px;font-size:10px;color:#22d3a5;font-weight:700;font-family:monospace;">
+        <div style="display:inline-flex;align-items:center;padding:2px 8px;background:rgba(8,153,129,0.2);border:1px solid #08998188;border-radius:4px;font-size:10px;color:var(--vela-accent, #22d3a5);font-weight:700;font-family:monospace;">
           TP +$15.00
         </div>
-      </div>
+      </label>
     </div>
 
-    <div style="padding:12px 20px;background:#0d1117;border-top:1px solid #2a2e39;display:flex;justify-content:flex-end;align-items:center;">
-      <button id="omni-tpsl-modal-ok" style="background:#2a2e39;border:1px solid #3b4252;color:#f8fafc;padding:6px 18px;border-radius:6px;font-size:13px;font-weight:500;cursor:pointer;">Done</button>
+    <div style="padding:12px 20px;background:var(--vela-surface, var(--ct-bg));border-top:1px solid var(--vela-border, var(--ct-border));display:flex;justify-content:flex-end;align-items:center;">
+      <button type="button" id="omni-tpsl-modal-ok" style="background:var(--vela-surface-elev, var(--ct-panel));border:1px solid var(--vela-border, var(--ct-border));color:var(--vela-fg-bright, var(--ct-text));padding:6px 18px;border-radius:6px;font-size:13px;font-weight:500;cursor:pointer;">Done</button>
     </div>
   `;
 
   backdrop.appendChild(modal);
   document.body.appendChild(backdrop);
 
-  const close = () => backdrop.remove();
+  const close = attachModalLifecycle({
+    id: 'omni-tpsl-alignment-modal',
+    overlay: backdrop,
+    dialog: modal,
+    titleId: 'omni-tpsl-modal-title',
+  });
+
   modal.querySelector('#omni-tpsl-modal-close')?.addEventListener('click', close);
   modal.querySelector('#omni-tpsl-modal-ok')?.addEventListener('click', close);
-  backdrop.addEventListener('click', (e) => {
-    if (e.target === backdrop) close();
-  });
 
   const selectAlignment = (align: TagAlignment) => {
     saveTagAlignment(align);
@@ -196,22 +179,9 @@ export function openTagAlignmentModal(onSelect?: (align: TagAlignment) => void):
     close();
   };
 
-  const optionCards = modal.querySelectorAll('.omni-align-option');
-  optionCards.forEach((card) => {
-    const el = card as HTMLElement;
+  modal.querySelectorAll<HTMLElement>('.omni-align-option').forEach((el) => {
     const alignVal = el.getAttribute('data-align') as TagAlignment;
-    el.addEventListener('click', () => {
-      selectAlignment(alignVal);
-    });
-    el.addEventListener('mouseenter', () => {
-      el.style.borderColor = '#22d3a5';
-    });
-    el.addEventListener('mouseleave', () => {
-      const radio = el.querySelector('input[type="radio"]') as HTMLInputElement | null;
-      if (!radio?.checked) {
-        el.style.borderColor = '#2a2e39';
-      }
-    });
+    el.addEventListener('click', () => selectAlignment(alignVal));
   });
 }
 
@@ -250,6 +220,8 @@ interface CellOverlayContext {
   mountedItems: MountedPositionItem[];
   resizeObserver: ResizeObserver | null;
   chartListeners: Array<() => void>;
+  unhookRenderer: (() => void) | null;
+  lastCoordsSig: string;
 }
 
 export class ChartPositionsOverlay {
@@ -257,8 +229,8 @@ export class ChartPositionsOverlay {
   private cellOverlays: Map<string, CellOverlayContext> = new Map();
   private positions: Position[] = [];
   private unsubs: Array<() => void> = [];
-  private rafId: number | null = null;
   private draggingState: DraggingState | null = null;
+  private activeDragCleanup: (() => void) | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private isTrackingActive: boolean = false;
   private trackingRafId: number | null = null;
@@ -340,9 +312,13 @@ export class ChartPositionsOverlay {
     window.addEventListener('pointerdown', onPointerDown, { passive: true });
     window.addEventListener('pointermove', onPointerMove, { passive: true });
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+    window.addEventListener('blur', onPointerUp);
     this.unsubs.push(() => window.removeEventListener('pointerdown', onPointerDown));
     this.unsubs.push(() => window.removeEventListener('pointermove', onPointerMove));
     this.unsubs.push(() => window.removeEventListener('pointerup', onPointerUp));
+    this.unsubs.push(() => window.removeEventListener('pointercancel', onPointerUp));
+    this.unsubs.push(() => window.removeEventListener('blur', onPointerUp));
 
     // 7. TP/SL tag alignment change listener
     const onAlignChange = (e: any) => {
@@ -558,8 +534,6 @@ export class ChartPositionsOverlay {
       });
     } catch {}
 
-    this.hookRenderer(cell);
-
     const ctx: CellOverlayContext = {
       cell,
       host,
@@ -569,13 +543,18 @@ export class ChartPositionsOverlay {
       mountedItems: [],
       resizeObserver,
       chartListeners,
+      unhookRenderer: null,
+      lastCoordsSig: '',
     };
 
     this.cellOverlays.set(cellId, ctx);
+    ctx.unhookRenderer = this.hookRenderer(cell);
     return ctx;
   }
 
   private destroyCellOverlay(ctx: CellOverlayContext): void {
+    ctx.unhookRenderer?.();
+    ctx.unhookRenderer = null;
     if (ctx.resizeObserver) {
       ctx.resizeObserver.disconnect();
       ctx.resizeObserver = null;
@@ -590,11 +569,11 @@ export class ChartPositionsOverlay {
     }
   }
 
-  private hookRenderer(cell: any): void {
+  private hookRenderer(cell: any): (() => void) | null {
     const chart = cell?.chart;
-    if (!chart) return;
+    if (!chart) return null;
     const renderer = (chart as any).rendererPort ?? (chart as any).orchestrator?.renderer ?? (chart as any).renderer;
-    if (!renderer || (renderer as any)._omniPositionsHooked) return;
+    if (!renderer || (renderer as any)._omniPositionsHooked) return null;
     (renderer as any)._omniPositionsHooked = true;
 
     const origRenderFrame = renderer.renderFrame;
@@ -614,6 +593,12 @@ export class ChartPositionsOverlay {
         return out;
       };
     }
+
+    return () => {
+      if (typeof origRenderFrame === 'function') renderer.renderFrame = origRenderFrame;
+      if (typeof origAnimTick === 'function') renderer.animTick = origAnimTick;
+      delete (renderer as any)._omniPositionsHooked;
+    };
   }
 
   /**
@@ -851,24 +836,12 @@ export class ChartPositionsOverlay {
         if (addTpBtn) {
           addTpBtn.addEventListener('mouseenter', () => { addTpBtn.style.opacity = '1'; });
           addTpBtn.addEventListener('mouseleave', () => { addTpBtn.style.opacity = '0.8'; });
+          // Single gesture handler (pointerdown + pointerup handles both click and drag without double API call)
           addTpBtn.addEventListener('pointerdown', (e: PointerEvent) => {
             if (e.button !== 0) return;
             e.preventDefault();
             e.stopPropagation();
             this.startNewBracketDrag(cell, 'tp', pos, priceDecimals, e);
-          });
-          addTpBtn.addEventListener('click', async (e) => {
-            e.stopPropagation();
-            const offsetPercent = isBuy ? 0.015 : -0.015;
-            const defaultTp = Number((pos.entryPrice * (1 + offsetPercent)).toFixed(priceDecimals));
-            try {
-              const registry = BrokerRegistry.getInstance();
-              await registry.modifyPosition({ positionId: pos.id, takeProfit: defaultTp });
-              this.toast(`🎯 Set Take Profit at ${defaultTp}. Drag line on chart to adjust.`);
-              this.refreshPositions();
-            } catch (err: any) {
-              this.toast(`❌ Could not set TP: ${err.message}`);
-            }
           });
         }
 
@@ -882,22 +855,9 @@ export class ChartPositionsOverlay {
             e.stopPropagation();
             this.startNewBracketDrag(cell, 'sl', pos, priceDecimals, e);
           });
-          addSlBtn.addEventListener('click', async (e) => {
-            e.stopPropagation();
-            const offsetPercent = isBuy ? -0.01 : 0.01;
-            const defaultSl = Number((pos.entryPrice * (1 + offsetPercent)).toFixed(priceDecimals));
-            try {
-              const registry = BrokerRegistry.getInstance();
-              await registry.modifyPosition({ positionId: pos.id, stopLoss: defaultSl });
-              this.toast(`🛡️ Set Stop Loss at ${defaultSl}. Drag line on chart to adjust.`);
-              this.refreshPositions();
-            } catch (err: any) {
-              this.toast(`❌ Could not set SL: ${err.message}`);
-            }
-          });
         }
 
-        const closeBtn = entryBadge.querySelector('.btn-close-pos') as HTMLElement | null;
+        const closeBtn = entryBadge.querySelector('.btn-close-pos') as HTMLButtonElement | null;
         if (closeBtn) {
           closeBtn.addEventListener('mouseenter', () => {
             closeBtn.style.color = '#f87171';
@@ -907,12 +867,14 @@ export class ChartPositionsOverlay {
           });
           closeBtn.addEventListener('click', async (e) => {
             e.stopPropagation();
+            closeBtn.disabled = true;
             try {
               const registry = BrokerRegistry.getInstance();
               await registry.closePosition(pos.id);
               this.toast(`✅ Closed ${sideText} position ${pos.id} at market.`);
-              this.refreshPositions();
+              void this.refreshPositions();
             } catch (err: any) {
+              closeBtn.disabled = false;
               this.toast(`❌ Close failed: ${err.message}`);
             }
           });
@@ -1146,6 +1108,11 @@ export class ChartPositionsOverlay {
     const { chartWidth, chartHeight } = res;
     if (chartWidth <= 0 || chartHeight <= 0) return;
 
+    const livePrice = this.getCellLivePrice(ctx.cell);
+    const sig = `${chartWidth}|${chartHeight}|${livePrice ?? ''}|${ctx.mountedItems.map((m) => `${m.pos.id}:${this.priceToY(m.pos.entryPrice, res)?.toFixed(1)}:${m.pos.takeProfit ? this.priceToY(m.pos.takeProfit, res)?.toFixed(1) : ''}:${m.pos.stopLoss ? this.priceToY(m.pos.stopLoss, res)?.toFixed(1) : ''}`).join(',')}`;
+    if (sig === ctx.lastCoordsSig) return;
+    ctx.lastCoordsSig = sig;
+
     const rightGutter = 68;
     const maxLineX = Math.max(100, chartWidth - rightGutter);
 
@@ -1236,10 +1203,151 @@ export class ChartPositionsOverlay {
     }
   }
 
+  private attachBracketDragSession(opts: {
+    cell: any;
+    type: 'tp' | 'sl';
+    pos: Position;
+    decimals: number;
+    startY: number;
+    initialPrice: number;
+    isNew: boolean;
+    lineEl: SVGLineElement;
+    badgeEl: HTMLElement;
+    hitLineEl?: SVGLineElement;
+  }): void {
+    const { cell, type, pos, decimals, startY, initialPrice, isNew, lineEl, badgeEl, hitLineEl } = opts;
+    const host = (cell?.host || cell?.element) as HTMLElement;
+    if (!host) return;
+    this.activeDragCleanup?.();
+
+    const hostRect = host.getBoundingClientRect();
+    const color = type === 'tp' ? '#089981' : '#f23645';
+
+    const tooltip = document.createElement('div');
+    tooltip.className = 'omni-bracket-drag-tooltip';
+    tooltip.style.cssText = `
+      ${this.getTooltipPositionStyle(startY)}
+      background: var(--vela-surface-elev, #1a1d24);
+      border: 1px solid ${color};
+      color: var(--vela-fg-bright, #f8fafc);
+      padding: 3px 8px;
+      border-radius: 5px;
+      font-size: 10px;
+      font-weight: 700;
+      box-shadow: 0 4px 14px rgba(0,0,0,0.65);
+      pointer-events: none;
+      z-index: 100;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    `;
+    host.appendChild(tooltip);
+
+    this.draggingState = {
+      cell,
+      type,
+      pos,
+      startY,
+      currentY: startY,
+      currentPrice: initialPrice,
+      lineEl,
+      badgeEl,
+      tooltipEl: tooltip,
+      decimals,
+      hitLineEl,
+    };
+
+    document.body.style.cursor = 'ns-resize';
+    document.body.style.userSelect = 'none';
+    let hasMoved = false;
+
+    const cleanupDrag = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('blur', onCancel);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      tooltip.remove();
+      this.draggingState = null;
+      this.activeDragCleanup = null;
+    };
+
+    const onCancel = () => {
+      cleanupDrag();
+      this.render();
+    };
+
+    const onPointerMove = (moveEv: PointerEvent) => {
+      if (!this.draggingState) return;
+      const currentY = Math.max(10, Math.min(hostRect.height - 20, moveEv.clientY - hostRect.top));
+      if (Math.abs(currentY - startY) > 2) hasMoved = true;
+      this.draggingState.currentY = currentY;
+
+      const res = this.resolveRenderer(cell);
+      if (!res) return;
+
+      const price = this.yToPrice(currentY, res);
+      if (price === null) return;
+
+      const roundedPrice = Number(price.toFixed(decimals));
+      this.draggingState.currentPrice = roundedPrice;
+
+      lineEl.setAttribute('y1', String(currentY));
+      lineEl.setAttribute('y2', String(currentY));
+      if (hitLineEl) {
+        hitLineEl.setAttribute('y1', String(currentY));
+        hitLineEl.setAttribute('y2', String(currentY));
+      }
+
+      this.applyBadgeAlignment(badgeEl, currentY);
+
+      const bracketPnlVal = calculateEstBracketPnL(pos.symbol, pos.volume, pos.entryPrice, roundedPrice, pos.side);
+      const estPnl = Math.abs(bracketPnlVal);
+      const sign = bracketPnlVal >= 0 ? '+' : '-';
+
+      const labelText = badgeEl.querySelector(`.${type}-label-text`);
+      if (labelText) {
+        labelText.textContent = `${type.toUpperCase()} ${sign}$${estPnl.toFixed(2)}`;
+      }
+
+      tooltip.style.top = `${currentY}px`;
+      const actionVerb = isNew ? 'Set' : 'Adjust';
+      tooltip.innerHTML = `
+        <span>${type === 'tp' ? `🎯 ${actionVerb} TP` : `🛡️ ${actionVerb} SL`}: <strong>${roundedPrice.toFixed(decimals)}</strong></span>
+        <span style="color: ${bracketPnlVal >= 0 ? '#22d3a5' : '#f87171'};">(${sign}$${estPnl.toFixed(2)})</span>
+      `;
+    };
+
+    const onPointerUp = async () => {
+      if (!this.draggingState) return;
+      const targetPrice = isNew && !hasMoved ? initialPrice : this.draggingState.currentPrice;
+      cleanupDrag();
+
+      try {
+        const registry = BrokerRegistry.getInstance();
+        if (type === 'tp') {
+          await registry.modifyPosition({ positionId: pos.id, takeProfit: targetPrice });
+          this.toast(`🎯 Take Profit ${isNew ? 'set' : 'updated'} to ${targetPrice.toFixed(decimals)}`);
+        } else {
+          await registry.modifyPosition({ positionId: pos.id, stopLoss: targetPrice });
+          this.toast(`🛡️ Stop Loss ${isNew ? 'set' : 'updated'} to ${targetPrice.toFixed(decimals)}`);
+        }
+      } catch (err: any) {
+        this.toast(`❌ Failed to ${isNew ? 'set' : 'update'} ${type.toUpperCase()}: ${err.message}`);
+      }
+      void this.refreshPositions();
+    };
+
+    this.activeDragCleanup = cleanupDrag;
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('blur', onCancel);
+  }
+
   /**
-   * Interactive drag handler for TP and SL bracket lines.
-   * Tracks pointermove, converts pixel Y to price in real time,
-   * updates line and floating tooltip, and commits to broker on pointerup.
+   * Interactive drag handler for existing TP and SL bracket lines.
    */
   public setupBracketDrag(
     handle: HTMLElement | SVGElement,
@@ -1255,126 +1363,26 @@ export class ChartPositionsOverlay {
       if (e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
-
       const host = (cell?.host || cell?.element) as HTMLElement;
       if (!host) return;
-
       const hostRect = host.getBoundingClientRect();
-      const startY = e.clientY - hostRect.top;
-      const initialPrice = type === 'tp' ? (pos.takeProfit || pos.entryPrice) : (pos.stopLoss || pos.entryPrice);
-
-      const tooltip = document.createElement('div');
-      tooltip.className = 'omni-bracket-drag-tooltip';
-      tooltip.style.cssText = `
-        ${this.getTooltipPositionStyle(startY)}
-        background: var(--vela-surface-elev, #1a1d24);
-        border: 1px solid ${type === 'tp' ? '#089981' : '#f23645'};
-        color: var(--vela-fg-bright, #f8fafc);
-        padding: 3px 8px;
-        border-radius: 5px;
-        font-size: 10px;
-        font-weight: 700;
-        box-shadow: 0 4px 14px rgba(0,0,0,0.8);
-        pointer-events: none;
-        z-index: 100;
-        display: flex;
-        align-items: center;
-        gap: 6px;
-      `;
-      host.appendChild(tooltip);
-
-      this.draggingState = {
+      this.attachBracketDragSession({
         cell,
         type,
         pos,
-        startY,
-        currentY: startY,
-        currentPrice: initialPrice,
+        decimals,
+        startY: e.clientY - hostRect.top,
+        initialPrice: type === 'tp' ? pos.takeProfit || pos.entryPrice : pos.stopLoss || pos.entryPrice,
+        isNew: false,
         lineEl,
         badgeEl,
-        tooltipEl: tooltip,
-        decimals,
         hitLineEl,
-      };
-
-      document.body.style.cursor = 'ns-resize';
-      document.body.style.userSelect = 'none';
-
-      const onPointerMove = (moveEv: PointerEvent) => {
-        if (!this.draggingState) return;
-        const currentY = Math.max(10, Math.min(hostRect.height - 20, moveEv.clientY - hostRect.top));
-        this.draggingState.currentY = currentY;
-
-        const res = this.resolveRenderer(cell);
-        if (!res) return;
-
-        const price = this.yToPrice(currentY, res);
-        if (price === null) return;
-
-        const roundedPrice = Number(price.toFixed(decimals));
-        this.draggingState.currentPrice = roundedPrice;
-
-        lineEl.setAttribute('y1', String(currentY));
-        lineEl.setAttribute('y2', String(currentY));
-        if (hitLineEl) {
-          hitLineEl.setAttribute('y1', String(currentY));
-          hitLineEl.setAttribute('y2', String(currentY));
-        }
-
-        this.applyBadgeAlignment(badgeEl, currentY);
-
-        const bracketPnlVal = calculateEstBracketPnL(pos.symbol, pos.volume, pos.entryPrice, roundedPrice, pos.side);
-        const estPnl = Math.abs(bracketPnlVal);
-        const sign = bracketPnlVal >= 0 ? '+' : '-';
-
-        const labelText = badgeEl.querySelector(`.${type}-label-text`);
-        if (labelText) {
-          labelText.textContent = `${type.toUpperCase()} ${sign}$${estPnl.toFixed(2)}`;
-        }
-
-        tooltip.style.top = `${currentY}px`;
-        tooltip.innerHTML = `
-          <span>${type === 'tp' ? '🎯 Adjust TP' : '🛡️ Adjust SL'}: <strong>${roundedPrice.toFixed(decimals)}</strong></span>
-          <span style="color: ${bracketPnlVal >= 0 ? '#22d3a5' : '#f87171'};">(${sign}$${estPnl.toFixed(2)})</span>
-        `;
-      };
-
-      const onPointerUp = async () => {
-        window.removeEventListener('pointermove', onPointerMove);
-        window.removeEventListener('pointerup', onPointerUp);
-
-        document.body.style.cursor = '';
-        document.body.style.userSelect = '';
-
-        if (!this.draggingState) return;
-        const { currentPrice } = this.draggingState;
-        tooltip.remove();
-        this.draggingState = null;
-
-        try {
-          const registry = BrokerRegistry.getInstance();
-          if (type === 'tp') {
-            await registry.modifyPosition({ positionId: pos.id, takeProfit: currentPrice });
-            this.toast(`🎯 Take Profit updated to ${currentPrice.toFixed(decimals)}`);
-          } else {
-            await registry.modifyPosition({ positionId: pos.id, stopLoss: currentPrice });
-            this.toast(`🛡️ Stop Loss updated to ${currentPrice.toFixed(decimals)}`);
-          }
-        } catch (err: any) {
-          this.toast(`❌ Failed to update ${type.toUpperCase()}: ${err.message}`);
-        }
-
-        this.refreshPositions();
-      };
-
-      window.addEventListener('pointermove', onPointerMove);
-      window.addEventListener('pointerup', onPointerUp);
+      });
     });
   }
 
   /**
-   * Drag-to-create a new bracket directly from the +TP or +SL button on the position entry badge.
-   * Pulls out a live TP/SL line that tracks the mouse in real time just like TradingView.
+   * Click-or-drag creation for a new TP/SL bracket from the position entry badge.
    */
   private startNewBracketDrag(
     cell: any,
@@ -1436,115 +1444,21 @@ export class ChartPositionsOverlay {
     badgeEl.innerHTML = `<span class="omni-drag-handle ${type}-label-text" style="font-family:monospace; line-height:1.2;">${type.toUpperCase()}</span>`;
     ctx.badgesContainer.appendChild(badgeEl);
 
-    const tooltip = document.createElement('div');
-    tooltip.className = 'omni-bracket-drag-tooltip';
-    tooltip.style.cssText = `
-      ${this.getTooltipPositionStyle(startY)}
-      background: var(--vela-surface-elev, #1a1d24);
-      border: 1px solid ${color};
-      color: var(--vela-fg-bright, #f8fafc);
-      padding: 3px 8px;
-      border-radius: 5px;
-      font-size: 10px;
-      font-weight: 700;
-      box-shadow: 0 4px 14px rgba(0,0,0,0.8);
-      pointer-events: none;
-      z-index: 100;
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    `;
-    host.appendChild(tooltip);
-
-    this.draggingState = {
+    this.attachBracketDragSession({
       cell,
       type,
       pos,
+      decimals,
       startY,
-      currentY: startY,
-      currentPrice: defaultPrice,
+      initialPrice: defaultPrice,
+      isNew: true,
       lineEl,
       badgeEl,
-      tooltipEl: tooltip,
-      decimals,
-    };
-
-    document.body.style.cursor = 'ns-resize';
-    document.body.style.userSelect = 'none';
-
-    let hasMoved = false;
-
-    const onPointerMove = (moveEv: PointerEvent) => {
-      hasMoved = true;
-      if (!this.draggingState) return;
-      const currentY = Math.max(10, Math.min(hostRect.height - 20, moveEv.clientY - hostRect.top));
-      this.draggingState.currentY = currentY;
-
-      const r = this.resolveRenderer(cell);
-      if (!r) return;
-
-      const price = this.yToPrice(currentY, r);
-      if (price === null) return;
-
-      const roundedPrice = Number(price.toFixed(decimals));
-      this.draggingState.currentPrice = roundedPrice;
-
-      lineEl.setAttribute('y1', String(currentY));
-      lineEl.setAttribute('y2', String(currentY));
-      this.applyBadgeAlignment(badgeEl, currentY);
-
-      const diff = Math.abs(roundedPrice - pos.entryPrice);
-      const estPnl = diff * pos.volume;
-      const isFavorable = type === 'tp'
-        ? (isBuy ? roundedPrice > pos.entryPrice : roundedPrice < pos.entryPrice)
-        : (isBuy ? roundedPrice < pos.entryPrice : roundedPrice > pos.entryPrice);
-      const sign = isFavorable ? (type === 'tp' ? '+' : '-') : (type === 'tp' ? '-' : '+');
-
-      const labelText = badgeEl.querySelector(`.${type}-label-text`);
-      if (labelText) {
-        labelText.textContent = `${type.toUpperCase()} ${sign}$${estPnl.toFixed(2)}`;
-      }
-
-      tooltip.style.top = `${currentY}px`;
-      tooltip.innerHTML = `
-        <span>${type === 'tp' ? '🎯 Set TP' : '🛡️ Set SL'}: <strong>${roundedPrice.toFixed(decimals)}</strong></span>
-        <span style="color: ${type === 'tp' ? '#22d3a5' : '#f87171'};">(${sign}$${estPnl.toFixed(2)})</span>
-      `;
-    };
-
-    const onPointerUp = async () => {
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerUp);
-
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-
-      if (!this.draggingState) return;
-      const targetPrice = hasMoved ? this.draggingState.currentPrice : defaultPrice;
-      tooltip.remove();
-      this.draggingState = null;
-
-      try {
-        const registry = BrokerRegistry.getInstance();
-        if (type === 'tp') {
-          await registry.modifyPosition({ positionId: pos.id, takeProfit: targetPrice });
-          this.toast(`🎯 Take Profit set to ${targetPrice.toFixed(decimals)}. Drag line to adjust.`);
-        } else {
-          await registry.modifyPosition({ positionId: pos.id, stopLoss: targetPrice });
-          this.toast(`🛡️ Stop Loss set to ${targetPrice.toFixed(decimals)}. Drag line to adjust.`);
-        }
-      } catch (err: any) {
-        this.toast(`❌ Failed to set ${type.toUpperCase()}: ${err.message}`);
-      }
-
-      this.refreshPositions();
-    };
-
-    window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', onPointerUp);
+    });
   }
 
   public destroy(): void {
+    this.activeDragCleanup?.();
     this.stopActiveTracking();
     if (this.retryTimer !== null) {
       clearTimeout(this.retryTimer);
