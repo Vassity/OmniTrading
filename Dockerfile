@@ -1,7 +1,7 @@
 # OmniTrading Dockerfile
 # Lightweight, non-root container for running OmniTrading locally or in self-hosted environments.
 
-FROM node:20-alpine AS builder
+FROM node:26-alpine AS builder
 
 WORKDIR /app
 
@@ -16,7 +16,7 @@ RUN npm ci --ignore-scripts && \
     npx esbuild src/main.ts --bundle --format=iife --target=es2022 --minify --outfile=dist/app.js
 
 # Production runner image
-FROM node:20-alpine AS runner
+FROM node:26-alpine AS runner
 
 WORKDIR /app
 
