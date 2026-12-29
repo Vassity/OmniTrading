@@ -16,6 +16,8 @@ services:
       - OMNI_CONFIG_DIR=/app/.config/omni-trading
       # Replace with a strong secret token before deploying:
       - OMNI_AUTH_TOKEN=change-me-to-a-secure-random-token
+      # Optional, for the AssetFeed mentions indicator:
+      - ASSETFEED_API_KEY=${ASSETFEED_API_KEY:-}
     volumes:
       # Mount custom indicators directory to persist your personal indicators
       - ./custom-indicators:/app/custom-indicators

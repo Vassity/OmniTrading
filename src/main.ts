@@ -81,6 +81,7 @@ import {
 import { QuickTradeWidget } from './quickTrade';
 import { SpreadVisualizer } from './spread';
 import { PineScriptEditor } from './pineEditor';
+import { registerAssetfeedMentionsIfEnabled } from './indicators/assetfeedMentions';
 import { ReplayManager } from './replay';
 import { openAboutModal } from './ui/aboutModal';
 import { initUpdateChecker } from './ui/updateModal';
@@ -939,6 +940,9 @@ async function mountApp(initialSymbol?: string, initialTf?: string): Promise<voi
 
   // Check if this is a first-time user (no saved workspace state in localStorage)
   const isFirstRun = !localStorage.getItem(PERSIST_KEY);
+
+  // Offered only when the server has an AssetFeed key; registered first so saved layouts find it.
+  await registerAssetfeedMentionsIfEnabled({ notify: (msg) => showToast(msg) });
 
   // Initialize Vela Workspace with MANDATORY attribution and Pine engine enabled
   workspace = new VelaWorkspace('#chart', {

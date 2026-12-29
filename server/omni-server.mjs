@@ -20,6 +20,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { WebSocketServer, WebSocket } from 'ws';
+import { createMentionsService, isConfigured } from './assetfeed.mjs';
 
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 fsSync.mkdirSync(path.join(APP_DIR, 'custom-indicators'), { recursive: true });
@@ -100,6 +101,7 @@ const STATIC_ALLOWLIST_PREFIXES = ['dist/', 'sounds/', 'indicators/', 'custom-in
 let killSwitchActive = false;
 let maxOrderVolume = 20.0; // Conservative server-side order size limit
 const orderAuditLog = [];
+const assetfeedMentions = createMentionsService();
 
 const DEFAULT_UPSTREAM_HOSTS = {
   demo: 'wss://demo.ctraderapi.com:5036',
@@ -1045,6 +1047,23 @@ const server = http.createServer(async (req, res) => {
     // Order Audit Log
     if (pathname === '/api/trade/logs' && req.method === 'GET') {
       sendJson(res, 200, { logs: orderAuditLog });
+      return;
+    }
+
+    // AssetFeed daily mentions (optional, needs ASSETFEED_API_KEY)
+    if (pathname === '/api/assetfeed/status' && req.method === 'GET') {
+      sendJson(res, 200, { enabled: isConfigured() });
+      return;
+    }
+
+    if (pathname === '/api/assetfeed/mentions' && req.method === 'GET') {
+      // The request uses the owner's key, so other websites may not trigger one.
+      if (req.headers['sec-fetch-site'] === 'cross-site') {
+        sendJson(res, 403, { error: 'Forbidden: Cross-origin request rejected' });
+        return;
+      }
+      const result = await assetfeedMentions(url.searchParams.get('symbol'), url.searchParams.get('days'));
+      sendJson(res, result.status, result.body);
       return;
     }
 
