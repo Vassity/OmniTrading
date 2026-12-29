@@ -1,0 +1,10 @@
+title = "OmniTrading gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Historical commit containing only low-entropy mock placeholder strings in tests/top_brokers_and_paper.test.mjs"
+commits = [
+  "2971774600d66c98ceee5b6b9a7221ee36db1c52",
+]

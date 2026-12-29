@@ -9,13 +9,14 @@ services:
     container_name: omni-trading
     restart: unless-stopped
     ports:
-      - "8787:8787"
+      # Bind to localhost by default; change to "8787:8787" only on a trusted LAN with a strong token.
+      - "127.0.0.1:8787:8787"
     environment:
       - HOST=0.0.0.0
       - PORT=8787
       - OMNI_CONFIG_DIR=/app/.config/omni-trading
-      # Replace with a strong secret token before deploying:
-      - OMNI_AUTH_TOKEN=change-me-to-a-secure-random-token
+      # Required: export OMNI_AUTH_TOKEN="$(openssl rand -hex 32)" before running docker compose up
+      - OMNI_AUTH_TOKEN=${OMNI_AUTH_TOKEN:?Set a strong random OMNI_AUTH_TOKEN}
     volumes:
       # Mount custom indicators directory to persist your personal indicators
       - ./custom-indicators:/app/custom-indicators

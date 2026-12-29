@@ -18,11 +18,18 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import zlib from 'node:zlib';
 import { WebSocketServer, WebSocket } from 'ws';
+import { ESBUILD_PROD_ARGS } from '../scripts/build-args.mjs';
+
+const execFileAsync = promisify(execFile);
 
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-fsSync.mkdirSync(path.join(APP_DIR, 'custom-indicators'), { recursive: true });
+const CUSTOM_INDICATORS_DIR = process.env.OMNI_CUSTOM_INDICATORS_DIR || path.join(APP_DIR, 'custom-indicators');
+fsSync.mkdirSync(CUSTOM_INDICATORS_DIR, { recursive: true });
+const OFFLINE_TEST_MODE = process.env.OMNI_OFFLINE_TEST === '1';
 const PORT = Number(process.env.PORT || process.env.OMNI_PORT || 8787);
 const HOST = process.env.HOST || process.env.OMNI_HOST || '127.0.0.1';
 const AUTH_TOKEN = process.env.OMNI_AUTH_TOKEN || null;
@@ -64,16 +71,44 @@ const SESSION_TOKEN = crypto.randomBytes(32).toString('hex');
 
 // Opaque session cookies for OMNI_AUTH_TOKEN login (never store raw token in cookie)
 const AUTH_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_AUTH_SESSIONS = 1000;
 const authSessions = new Map(); // sessionId -> expiresAt
 
 // Rate limiting for /api/login-token (per client IP)
 const LOGIN_WINDOW_MS = 5 * 60 * 1000;
 const LOGIN_MAX_ATTEMPTS = 10;
+const MAX_LOGIN_ATTEMPTS_ENTRIES = 1000;
 const loginAttempts = new Map(); // ip -> { count, resetAt }
 
 // Pending cTrader OAuth state values (CSRF protection for OAuth callback)
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 const pendingOAuthStates = new Map(); // state -> createdAt
+
+function pruneSecurityMaps() {
+  const now = Date.now();
+  for (const [sid, exp] of authSessions) {
+    if (now >= exp) authSessions.delete(sid);
+  }
+  while (authSessions.size > MAX_AUTH_SESSIONS) {
+    const oldest = authSessions.keys().next().value;
+    if (oldest === undefined) break;
+    authSessions.delete(oldest);
+  }
+  for (const [ip, rec] of loginAttempts) {
+    if (now >= rec.resetAt) loginAttempts.delete(ip);
+  }
+  while (loginAttempts.size > MAX_LOGIN_ATTEMPTS_ENTRIES) {
+    const oldest = loginAttempts.keys().next().value;
+    if (oldest === undefined) break;
+    loginAttempts.delete(oldest);
+  }
+  for (const [st, created] of pendingOAuthStates) {
+    if (now - created > OAUTH_STATE_TTL_MS) pendingOAuthStates.delete(st);
+  }
+}
+
+const pruneTimer = setInterval(pruneSecurityMaps, 5 * 60 * 1000);
+pruneTimer.unref?.();
 
 function safeEqual(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string') return false;
@@ -125,8 +160,22 @@ const MIME = {
 // ---- Market Data Feed & Caching -------------------------------------------
 
 const marketDataCache = new Map();
+const inFlightBars = new Map();
 const CACHE_TTL_MS = 60 * 1000; // 1 minute cache
 const MAX_CACHE_ENTRIES = 200;
+
+const COMPRESSIBLE_EXTS = new Set(['.html', '.js', '.mjs', '.css', '.svg', '.json', '.pine']);
+const IMMUTABLE_CACHE_PREFIXES = ['sounds/'];
+const LONG_CACHE_FILES = new Set(['omni-icon.svg']);
+
+const SECURITY_HEADERS = {
+  'x-content-type-options': 'nosniff',
+  'x-frame-options': 'DENY',
+  'referrer-policy': 'no-referrer',
+  'permissions-policy': 'camera=(), microphone=(), geolocation=()',
+  'content-security-policy':
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; media-src 'self' data:; font-src 'self' data:; connect-src 'self' ws: wss: https://query1.finance.yahoo.com https://api.github.com https://openapi.ctrader.com; frame-ancestors 'none'; base-uri 'self'",
+};
 
 function setCachedBars(key, bars) {
   const now = Date.now();
@@ -326,100 +375,114 @@ async function fetchMarketBars(symbol, tf) {
     return cached.bars;
   }
 
-  // If tick bars or range bars requested, return specialized synthetic/real tick series
-  if (tickBars) {
-    const bars = generateSyntheticBars(clean, 300, 1, 0, tickBars);
-    setCachedBars(cacheKey, bars);
-    return bars;
-  }
-  if (rangeBars) {
-    const bars = generateSyntheticBars(clean, 300, 1, 0, 100);
-    setCachedBars(cacheKey, bars);
-    return bars;
-  }
+  const pendingReq = inFlightBars.get(cacheKey);
+  if (pendingReq) return pendingReq;
 
-  const ySymbol = resolveYahooSymbol(clean);
-  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ySymbol)}?interval=${interval}&range=${range}`;
+  const task = (async () => {
+    // If tick bars or range bars requested, return specialized synthetic/real tick series
+    if (tickBars) {
+      const bars = generateSyntheticBars(clean, 300, 1, 0, tickBars);
+      setCachedBars(cacheKey, bars);
+      return bars;
+    }
+    if (rangeBars) {
+      const bars = generateSyntheticBars(clean, 300, 1, 0, 100);
+      setCachedBars(cacheKey, bars);
+      return bars;
+    }
 
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 6000);
-    const res = await fetch(url, {
-      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
-      signal: controller.signal,
-    });
-    clearTimeout(timeout);
+    if (!OFFLINE_TEST_MODE) {
+      const ySymbol = resolveYahooSymbol(clean);
+      const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ySymbol)}?interval=${interval}&range=${range}`;
 
-    if (res.ok) {
-      const data = await res.json();
-      const result = data?.chart?.result?.[0];
-      if (result && Array.isArray(result.timestamp)) {
-        const timestamps = result.timestamp;
-        const quotes = result.indicators?.quote?.[0] || {};
-        const opens = quotes.open || [];
-        const highs = quotes.high || [];
-        const lows = quotes.low || [];
-        const closes = quotes.close || [];
-        const volumes = quotes.volume || [];
+      try {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 6000);
+        const res = await fetch(url, {
+          headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+          signal: controller.signal,
+        });
+        clearTimeout(timeout);
 
-        const bars = [];
-        for (let i = 0; i < timestamps.length; i++) {
-          const t = timestamps[i] * 1000;
-          const o = opens[i];
-          const h = highs[i];
-          const l = lows[i];
-          const c = closes[i];
-          const v = volumes[i] || 0;
-          if (o != null && h != null && l != null && c != null) {
-            bars.push({ time: t, open: o, high: h, low: l, close: c, volume: v });
-          }
-        }
-        if (bars.length > 0) {
-          bars.sort((a, b) => a.time - b.time);
+        if (res.ok) {
+          const data = await res.json();
+          const result = data?.chart?.result?.[0];
+          if (result && Array.isArray(result.timestamp)) {
+            const timestamps = result.timestamp;
+            const quotes = result.indicators?.quote?.[0] || {};
+            const opens = quotes.open || [];
+            const highs = quotes.high || [];
+            const lows = quotes.low || [];
+            const closes = quotes.close || [];
+            const volumes = quotes.volume || [];
 
-          if (subMinuteSeconds) {
-            const subBars = [];
-            const count = Math.max(1, Math.round(60 / subMinuteSeconds));
-            const subMs = subMinuteSeconds * 1000;
-            for (const b of bars) {
-              const range = Math.max(0, b.high - b.low);
-              const volPerSub = Math.max(1, Math.round((b.volume || 10) / count));
-              for (let i = 0; i < count; i++) {
-                const subOpen = i === 0 ? b.open : subBars[subBars.length - 1].close;
-                const subClose = i === count - 1 ? b.close : subOpen + (b.close - b.open) / count;
-                const subHigh = Math.max(subOpen, subClose, Math.min(b.high, Math.max(subOpen, subClose) + range * 0.15));
-                const subLow = Math.min(subOpen, subClose, Math.max(b.low, Math.min(subOpen, subClose) - range * 0.15));
-                subBars.push({
-                  time: b.time + i * subMs,
-                  open: subOpen,
-                  high: subHigh,
-                  low: subLow,
-                  close: subClose,
-                  volume: volPerSub,
-                });
+            const bars = [];
+            for (let i = 0; i < timestamps.length; i++) {
+              const t = timestamps[i] * 1000;
+              const o = opens[i];
+              const h = highs[i];
+              const l = lows[i];
+              const c = closes[i];
+              const v = volumes[i] || 0;
+              if (o != null && h != null && l != null && c != null) {
+                bars.push({ time: t, open: o, high: h, low: l, close: c, volume: v });
               }
             }
-            setCachedBars(cacheKey, subBars);
-            return subBars;
-          }
+            if (bars.length > 0) {
+              bars.sort((a, b) => a.time - b.time);
 
-          setCachedBars(cacheKey, bars);
-          return bars;
+              if (subMinuteSeconds) {
+                const subBars = [];
+                const count = Math.max(1, Math.round(60 / subMinuteSeconds));
+                const subMs = subMinuteSeconds * 1000;
+                for (const b of bars) {
+                  const bRange = Math.max(0, b.high - b.low);
+                  const volPerSub = Math.max(1, Math.round((b.volume || 10) / count));
+                  for (let i = 0; i < count; i++) {
+                    const subOpen = i === 0 ? b.open : subBars[subBars.length - 1].close;
+                    const subClose = i === count - 1 ? b.close : subOpen + (b.close - b.open) / count;
+                    const subHigh = Math.max(subOpen, subClose, Math.min(b.high, Math.max(subOpen, subClose) + bRange * 0.15));
+                    const subLow = Math.min(subOpen, subClose, Math.max(b.low, Math.min(subOpen, subClose) - bRange * 0.15));
+                    subBars.push({
+                      time: b.time + i * subMs,
+                      open: subOpen,
+                      high: subHigh,
+                      low: subLow,
+                      close: subClose,
+                      volume: volPerSub,
+                    });
+                  }
+                }
+                setCachedBars(cacheKey, subBars);
+                return subBars;
+              }
+
+              setCachedBars(cacheKey, bars);
+              return bars;
+            }
+          }
         }
+      } catch {
+        // Network or rate-limit fallback
       }
     }
-  } catch (err) {
-    // Network or rate-limit fallback
-  }
 
-  const intervalMinutes = interval.endsWith('m')
-    ? parseInt(interval, 10)
-    : interval.endsWith('d')
-    ? 1440
-    : 15;
-  const fallback = generateSyntheticBars(clean, 300, intervalMinutes || 15, subMinuteSeconds || 0);
-  setCachedBars(cacheKey, fallback);
-  return fallback;
+    const intervalMinutes = interval.endsWith('m')
+      ? parseInt(interval, 10)
+      : interval.endsWith('d')
+      ? 1440
+      : 15;
+    const fallback = generateSyntheticBars(clean, 300, intervalMinutes || 15, subMinuteSeconds || 0);
+    setCachedBars(cacheKey, fallback);
+    return fallback;
+  })();
+
+  inFlightBars.set(cacheKey, task);
+  try {
+    return await task;
+  } finally {
+    inFlightBars.delete(cacheKey);
+  }
 }
 
 // ---- storage ------------------------------------------------------------
@@ -608,19 +671,19 @@ async function probeAccounts(config, environment, accessToken) {
 function sendJson(res, statusCode, body) {
   const data = JSON.stringify(body);
   res.writeHead(statusCode, {
+    ...SECURITY_HEADERS,
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(data),
-    'x-content-type-options': 'nosniff',
-    'x-frame-options': 'DENY',
+    'cache-control': 'no-store',
   });
   res.end(data);
 }
 
 function sendText(res, statusCode, text) {
   res.writeHead(statusCode, {
+    ...SECURITY_HEADERS,
     'content-type': 'text/plain; charset=utf-8',
-    'x-content-type-options': 'nosniff',
-    'x-frame-options': 'DENY',
+    'cache-control': 'no-store',
   });
   res.end(text);
 }
@@ -641,11 +704,41 @@ async function readJson(req) {
   }
 }
 
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function getCookie(req, name) {
   const cookieHeader = req.headers.cookie;
   if (!cookieHeader) return null;
-  const match = cookieHeader.match(new RegExp(`(?:^|;\\s*)${name}=([^;]*)`));
-  return match ? decodeURIComponent(match[1]) : null;
+  const match = cookieHeader.match(new RegExp(`(?:^|;\\s*)${escapeRegExp(name)}=([^;]*)`));
+  if (!match) return null;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeBrokerCredentials(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw Object.assign(new Error('Invalid credentials object'), { status: 400 });
+  }
+  const entries = Object.entries(raw);
+  if (entries.length > 20) {
+    throw Object.assign(new Error('Too many credential fields'), { status: 400 });
+  }
+  const clean = {};
+  for (const [k, v] of entries) {
+    if (!/^[a-zA-Z0-9_-]{1,40}$/.test(k) || k === '__proto__' || k === 'constructor' || k === 'prototype') {
+      continue;
+    }
+    if (typeof v === 'string') clean[k] = v.slice(0, 2048);
+    else if (typeof v === 'number' && Number.isFinite(v)) clean[k] = v;
+    else if (typeof v === 'boolean') clean[k] = v;
+    else if (v === null) clean[k] = null;
+  }
+  return clean;
 }
 
 function isAuthenticated(req) {
@@ -792,9 +885,8 @@ function validateSecurity(req, res) {
       }
       // For browser page requests, serve the token authentication form
       res.writeHead(401, {
+        ...SECURITY_HEADERS,
         'Content-Type': 'text/html; charset=utf-8',
-        'X-Content-Type-Options': 'nosniff',
-        'X-Frame-Options': 'DENY',
       });
       res.end(TOKEN_LOGIN_HTML);
       return false;
@@ -816,78 +908,84 @@ function requireSessionToken(req, res) {
 
 // ---- Auto-Updater & System Version Service --------------------------------
 let updateCache = { timestamp: 0, data: null };
+let inFlightUpdate = null;
 const UPDATE_CACHE_TTL_MS = 3 * 60 * 1000; // 3 minutes
 
 async function getUpdateStatus() {
   if (updateCache.data && Date.now() - updateCache.timestamp < UPDATE_CACHE_TTL_MS) {
     return updateCache.data;
   }
+  if (inFlightUpdate) return inFlightUpdate;
 
-  const isGitRepo = fsSync.existsSync(path.join(APP_DIR, '.git'));
-  let localSha = '';
-  if (isGitRepo) {
-    try {
-      const res = spawnSync('git', ['rev-parse', '--short', 'HEAD'], {
-        cwd: APP_DIR,
-        encoding: 'utf8',
-        shell: process.platform === 'win32',
-      });
-      if (res.status === 0 && res.stdout) {
-        localSha = res.stdout.trim();
-      }
-    } catch {}
-  }
-
-  let pkgVersion = '0.1.0';
-  try {
-    const pkg = JSON.parse(await fs.readFile(path.join(APP_DIR, 'package.json'), 'utf8'));
-    pkgVersion = pkg.version || '0.1.0';
-  } catch {}
-
-  let remoteSha = '';
-  let commitMessage = '';
-  let commitDate = '';
-  let updateAvailable = false;
-
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4000);
-    const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO_SLUG}/commits/main`, {
-      headers: {
-        'User-Agent': 'OmniTrading-Desktop',
-        'Accept': 'application/vnd.github.v3+json',
-      },
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-
-    if (res.ok) {
-      const info = await res.json();
-      if (info && info.sha) {
-        remoteSha = info.sha.slice(0, 7);
-        commitMessage = (info.commit?.message || '').split('\n')[0].slice(0, 100);
-        commitDate = info.commit?.author?.date || '';
-        if (localSha && remoteSha && localSha !== remoteSha) {
-          updateAvailable = true;
-        }
+  inFlightUpdate = (async () => {
+    const isGitRepo = fsSync.existsSync(path.join(APP_DIR, '.git'));
+    let localSha = '';
+    if (isGitRepo) {
+      try {
+        const { stdout } = await execFileAsync('git', ['rev-parse', '--short', 'HEAD'], {
+          cwd: APP_DIR,
+          encoding: 'utf8',
+          timeout: 4000,
+        });
+        if (stdout) localSha = stdout.trim();
+      } catch {
+        /* ignore git lookup error */
       }
     }
-  } catch {
-    // Offline or rate-limited
+
+    let remoteSha = '';
+    let commitMessage = '';
+    let commitDate = '';
+    let updateAvailable = false;
+
+    if (!OFFLINE_TEST_MODE) {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 4000);
+        const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO_SLUG}/commits/main`, {
+          headers: {
+            'User-Agent': 'OmniTrading-Desktop',
+            Accept: 'application/vnd.github.v3+json',
+          },
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+
+        if (res.ok) {
+          const info = await res.json();
+          if (info && info.sha) {
+            remoteSha = info.sha.slice(0, 7);
+            commitMessage = (info.commit?.message || '').split('\n')[0].slice(0, 100);
+            commitDate = info.commit?.author?.date || '';
+            if (localSha && remoteSha && localSha !== remoteSha) {
+              updateAvailable = true;
+            }
+          }
+        }
+      } catch {
+        // Offline or rate-limited
+      }
+    }
+
+    const result = {
+      updateAvailable,
+      currentVersion: PKG_VERSION,
+      currentCommit: localSha || 'local',
+      latestCommit: remoteSha || localSha || 'latest',
+      commitMessage: commitMessage || 'Latest OmniTrading improvements',
+      commitDate,
+      isGitRepo,
+    };
+
+    updateCache = { timestamp: Date.now(), data: result };
+    return result;
+  })();
+
+  try {
+    return await inFlightUpdate;
+  } finally {
+    inFlightUpdate = null;
   }
-
-  const result = {
-    updateAvailable,
-    currentVersion: pkgVersion,
-    currentCommit: localSha || 'local',
-    latestCommit: remoteSha || localSha || 'latest',
-    commitMessage: commitMessage || 'Latest OmniTrading improvements',
-    commitDate,
-    isGitRepo,
-  };
-
-  updateCache = { timestamp: Date.now(), data: result };
-  return result;
 }
 
 // ---- Main Server Router ---------------------------------------------------
@@ -918,18 +1016,19 @@ const server = http.createServer(async (req, res) => {
       const body = await readJson(req);
       if (AUTH_TOKEN && safeEqual(String(body.token || ''), AUTH_TOKEN)) {
         loginAttempts.delete(clientIp);
+        pruneSecurityMaps();
         const sessionId = crypto.randomBytes(32).toString('hex');
         authSessions.set(sessionId, now + AUTH_SESSION_TTL_MS);
         res.writeHead(200, {
+          ...SECURITY_HEADERS,
           'Content-Type': 'application/json; charset=utf-8',
           'Set-Cookie': `omni_auth=${sessionId}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(AUTH_SESSION_TTL_MS / 1000)}`,
-          'X-Content-Type-Options': 'nosniff',
-          'X-Frame-Options': 'DENY',
         });
         res.end(JSON.stringify({ ok: true }));
         return;
       }
 
+      pruneSecurityMaps();
       const nextCount = attempt && now < attempt.resetAt ? attempt.count + 1 : 1;
       loginAttempts.set(clientIp, {
         count: nextCount,
@@ -944,10 +1043,9 @@ const server = http.createServer(async (req, res) => {
       const cookieToken = getCookie(req, 'omni_auth');
       if (cookieToken) authSessions.delete(cookieToken);
       res.writeHead(200, {
+        ...SECURITY_HEADERS,
         'Content-Type': 'application/json; charset=utf-8',
         'Set-Cookie': `omni_auth=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`,
-        'X-Content-Type-Options': 'nosniff',
-        'X-Frame-Options': 'DENY',
       });
       res.end(JSON.stringify({ ok: true }));
       return;
@@ -1016,10 +1114,11 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
-      // Check live account permission if live
-      if (body.environment === 'live') {
+      // Check live account permission if live (case-insensitive to block 'LIVE' bypass)
+      const environment = String(body.environment || 'paper').trim().toLowerCase();
+      if (environment === 'live') {
         const config = await readConfig();
-        if (!config.enabledLiveAccounts.includes(body.accountHandle)) {
+        if (!config.enabledLiveAccounts.includes(String(body.accountHandle || ''))) {
           sendJson(res, 403, {
             error: 'Live trading is disabled for this account. Enable it in settings after acknowledging risk.',
           });
@@ -1029,12 +1128,12 @@ const server = http.createServer(async (req, res) => {
 
       // Audit log entry (sanitized, no credentials)
       orderAuditLog.unshift({
-        id: `ord-${Date.now()}`,
-        symbol: String(body.symbol || ''),
-        side: String(body.side || ''),
+        id: `ord-${crypto.randomUUID()}`,
+        symbol: String(body.symbol || '').slice(0, 32),
+        side: String(body.side || '').slice(0, 16),
         volume,
         time: new Date().toISOString(),
-        environment: body.environment || 'paper',
+        environment,
       });
       if (orderAuditLog.length > 500) orderAuditLog.pop();
 
@@ -1053,13 +1152,14 @@ const server = http.createServer(async (req, res) => {
       const list = [];
       const dirs = [
         { path: path.join(APP_DIR, 'indicators'), prefix: '/indicators/' },
-        { path: path.join(APP_DIR, 'custom-indicators'), prefix: '/custom-indicators/' },
+        { path: CUSTOM_INDICATORS_DIR, prefix: '/custom-indicators/' },
       ];
 
       for (const d of dirs) {
         try {
           const files = await fs.readdir(d.path);
           for (const file of files) {
+            if (file.startsWith('.')) continue;
             if (file.endsWith('.pine') || file.endsWith('.js') || file.endsWith('.ts')) {
               let name = file.replace(/\.(pine|js|ts)$/, '').replace(/[-_]/g, ' ');
               name = name.replace(/\b\w/g, (c) => c.toUpperCase());
@@ -1084,7 +1184,7 @@ const server = http.createServer(async (req, res) => {
       if (!requireSessionToken(req, res)) return;
       const body = await readJson(req);
       const code = String(body.code || '').trim();
-      const rawName = String(body.name || 'custom_indicator').trim();
+      const rawName = String(body.name || 'custom_indicator').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80);
       let rawFilename = String(body.filename || '').trim();
 
       if (!code) {
@@ -1093,19 +1193,26 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (!rawFilename) {
-        rawFilename = `${rawName.toLowerCase().replace(/[^a-z0-9_]/g, '_').replace(/_+/g, '_')}.pine`;
+        rawFilename = `${(rawName || 'custom_indicator').toLowerCase().replace(/[^a-z0-9_]/g, '_').replace(/_+/g, '_')}.pine`;
       }
 
-      // Security: Sanitize filename to prevent directory traversal
+      // Security: Sanitize filename to prevent directory traversal and hidden dotfiles
       const safeFilename = path.basename(rawFilename).replace(/[^a-zA-Z0-9._-]/g, '_');
-      if (!safeFilename.endsWith('.pine') && !safeFilename.endsWith('.js') && !safeFilename.endsWith('.ts')) {
-        sendJson(res, 400, { error: 'Invalid indicator file extension: must be .pine, .js, or .ts' });
+      if (
+        !safeFilename ||
+        safeFilename.startsWith('.') ||
+        (!safeFilename.endsWith('.pine') && !safeFilename.endsWith('.js') && !safeFilename.endsWith('.ts'))
+      ) {
+        sendJson(res, 400, { error: 'Invalid indicator file extension: must be a non-hidden .pine, .js, or .ts file' });
         return;
       }
 
-      const customDir = path.join(APP_DIR, 'custom-indicators');
-      await fs.mkdir(customDir, { recursive: true });
-      const targetPath = path.join(customDir, safeFilename);
+      await fs.mkdir(CUSTOM_INDICATORS_DIR, { recursive: true });
+      const targetPath = path.resolve(CUSTOM_INDICATORS_DIR, safeFilename);
+      if (!targetPath.startsWith(path.resolve(CUSTOM_INDICATORS_DIR) + path.sep)) {
+        sendJson(res, 403, { error: 'Forbidden indicator target path' });
+        return;
+      }
 
       await fs.writeFile(targetPath, code, 'utf8');
 
@@ -1113,7 +1220,7 @@ const server = http.createServer(async (req, res) => {
         ok: true,
         filename: safeFilename,
         url: `/custom-indicators/${safeFilename}`,
-        name: rawName,
+        name: rawName || safeFilename,
       });
       return;
     }
@@ -1321,13 +1428,14 @@ const server = http.createServer(async (req, res) => {
       if (!requireSessionToken(req, res)) return;
       const body = await readJson(req);
       const brokerId = String(body.brokerId || '').trim();
-      if (!brokerId || !/^[a-z0-9-]+$/i.test(brokerId)) {
+      if (!brokerId || !/^[a-z0-9-]+$/i.test(brokerId) || brokerId === '__proto__' || brokerId === 'constructor') {
         sendJson(res, 400, { error: 'Valid brokerId is required' });
         return;
       }
+      const credentials = sanitizeBrokerCredentials(body.credentials || {});
       const config = await readConfig();
-      if (!config.brokers) config.brokers = {};
-      config.brokers[brokerId] = body.credentials || {};
+      if (!config.brokers || typeof config.brokers !== 'object') config.brokers = {};
+      config.brokers[brokerId] = credentials;
       await writeConfig(config);
       sendJson(res, 200, { ok: true, brokerId });
       return;
@@ -1338,8 +1446,12 @@ const server = http.createServer(async (req, res) => {
       if (!requireSessionToken(req, res)) return;
       const body = await readJson(req);
       const brokerId = String(body.brokerId || '').trim();
+      if (!brokerId || !/^[a-z0-9-]+$/i.test(brokerId)) {
+        sendJson(res, 400, { error: 'Valid brokerId is required' });
+        return;
+      }
       const config = await readConfig();
-      if (config.brokers && config.brokers[brokerId]) {
+      if (config.brokers && Object.hasOwn(config.brokers, brokerId)) {
         delete config.brokers[brokerId];
         await writeConfig(config);
       }
@@ -1347,12 +1459,13 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // Accounts list
+    // Accounts list (includes accountId so cTrader WS client sends the correct ctidTraderAccountId)
     if (pathname === '/api/accounts' && req.method === 'GET') {
       const config = await readConfig();
       sendJson(res, 200, {
         accounts: config.accounts.map((a) => ({
           handle: a.handle,
+          accountId: a.accountId,
           environment: a.environment,
           broker: a.broker,
           login: a.login,
@@ -1385,12 +1498,37 @@ const server = http.createServer(async (req, res) => {
       }
 
       try {
+        const statusRes = spawnSync('git', ['status', '--porcelain'], {
+          cwd: APP_DIR,
+          encoding: 'utf8',
+          timeout: 10000,
+        });
+        if (statusRes.status === 0 && statusRes.stdout.trim()) {
+          sendJson(res, 409, {
+            success: false,
+            error: 'Working tree has uncommitted changes. Commit or stash your edits before running auto-update.',
+          });
+          return;
+        }
+        const branchRes = spawnSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
+          cwd: APP_DIR,
+          encoding: 'utf8',
+          timeout: 5000,
+        });
+        const branch = branchRes.stdout?.trim() || '';
+        if (!branch || branch === 'HEAD') {
+          sendJson(res, 409, {
+            success: false,
+            error: 'Repository is in detached HEAD state. Switch to main before running auto-update.',
+          });
+          return;
+        }
+
         console.log('[omni-update] Pulling latest changes from remote...');
         const isWin = process.platform === 'win32';
         const pullRes = spawnSync('git', ['pull', '--rebase', 'origin', 'main'], {
           cwd: APP_DIR,
           encoding: 'utf8',
-          shell: isWin,
           timeout: 45000,
         });
 
@@ -1415,17 +1553,10 @@ const server = http.createServer(async (req, res) => {
 
         console.log('[omni-update] Rebuilding application bundle...');
         const esbuildBin = path.join(APP_DIR, 'node_modules', '.bin', isWin ? 'esbuild.cmd' : 'esbuild');
-        const esbuildArgs = [
-          'src/main.ts',
-          '--bundle',
-          '--format=iife',
-          '--target=es2022',
-          '--outfile=dist/app.js',
-        ];
 
         let buildRes;
         if (fsSync.existsSync(esbuildBin)) {
-          buildRes = spawnSync(esbuildBin, esbuildArgs, {
+          buildRes = spawnSync(esbuildBin, ESBUILD_PROD_ARGS, {
             cwd: APP_DIR,
             encoding: 'utf8',
             shell: isWin,
@@ -1434,7 +1565,7 @@ const server = http.createServer(async (req, res) => {
         }
         if (!buildRes || buildRes.status !== 0) {
           const directEsbuild = path.join(APP_DIR, 'node_modules', 'esbuild', 'bin', 'esbuild');
-          buildRes = spawnSync(process.execPath, [directEsbuild, ...esbuildArgs], {
+          buildRes = spawnSync(process.execPath, [directEsbuild, ...ESBUILD_PROD_ARGS], {
             cwd: APP_DIR,
             encoding: 'utf8',
             timeout: 30000,
@@ -1489,8 +1620,12 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    const resolved = path.resolve(APP_DIR, normalizedRel);
-    if (!resolved.startsWith(APP_DIR + path.sep)) {
+    const baseDir = normalizedRel.startsWith('custom-indicators/') ? CUSTOM_INDICATORS_DIR : APP_DIR;
+    const relFromBase = normalizedRel.startsWith('custom-indicators/')
+      ? normalizedRel.slice('custom-indicators/'.length)
+      : normalizedRel;
+    const resolved = path.resolve(baseDir, relFromBase);
+    if (!resolved.startsWith(path.resolve(baseDir) + path.sep)) {
       sendJson(res, 403, { error: 'Forbidden' });
       return;
     }
@@ -1499,15 +1634,45 @@ const server = http.createServer(async (req, res) => {
       const stat = await fs.stat(resolved);
       if (stat.isFile()) {
         const ext = path.extname(resolved).toLowerCase();
-        res.writeHead(200, {
+        const etag = `W/"${stat.size}-${Math.floor(stat.mtimeMs)}"`;
+        const lastModified = stat.mtime.toUTCString();
+        const isLongCached =
+          LONG_CACHE_FILES.has(normalizedRel) ||
+          IMMUTABLE_CACHE_PREFIXES.some((prefix) => normalizedRel.startsWith(prefix));
+        const cacheControl = isLongCached ? 'public, max-age=86400' : 'no-cache';
+
+        if (req.headers['if-none-match'] === etag) {
+          res.writeHead(304, {
+            ...SECURITY_HEADERS,
+            etag,
+            'last-modified': lastModified,
+            'cache-control': cacheControl,
+          });
+          res.end();
+          return;
+        }
+
+        const acceptEncoding = String(req.headers['accept-encoding'] || '');
+        const shouldGzip =
+          COMPRESSIBLE_EXTS.has(ext) && stat.size > 1024 && /\bgzip\b/i.test(acceptEncoding);
+
+        const headers = {
+          ...SECURITY_HEADERS,
           'content-type': MIME[ext] || 'application/octet-stream',
-          'content-length': stat.size,
-          'x-content-type-options': 'nosniff',
-          'cache-control': 'no-cache, no-store, must-revalidate',
-          'pragma': 'no-cache',
-          'expires': '0',
-        });
-        createReadStream(resolved).pipe(res);
+          etag,
+          'last-modified': lastModified,
+          'cache-control': cacheControl,
+          vary: 'Accept-Encoding',
+        };
+        if (shouldGzip) {
+          headers['content-encoding'] = 'gzip';
+          res.writeHead(200, headers);
+          createReadStream(resolved).pipe(zlib.createGzip({ level: 6 })).pipe(res);
+        } else {
+          headers['content-length'] = stat.size;
+          res.writeHead(200, headers);
+          createReadStream(resolved).pipe(res);
+        }
         return;
       }
     } catch {
@@ -1561,7 +1726,16 @@ wss.on('connection', async (clientWs, req) => {
   }
 
   const pending = new Map();
+  const clearAllPending = () => {
+    for (const entry of pending.values()) {
+      clearTimeout(entry.timer);
+      try { entry.reject(new Error('Broker connection closed')); } catch {}
+    }
+    pending.clear();
+  };
+
   upstream.on('error', (err) => {
+    clearAllPending();
     try {
       clientWs.send(JSON.stringify({ payloadType: -2, payload: { error: err.message || 'Upstream error' } }));
       clientWs.close();
@@ -1569,10 +1743,12 @@ wss.on('connection', async (clientWs, req) => {
   });
 
   upstream.on('close', () => {
+    clearAllPending();
     try { clientWs.close(); } catch {}
   });
 
   clientWs.on('close', () => {
+    clearAllPending();
     try { upstream.close(); } catch {}
   });
 
@@ -1592,13 +1768,49 @@ wss.on('connection', async (clientWs, req) => {
     // Notify client ready
     clientWs.send(JSON.stringify({ payloadType: -2, payload: { ready: true } }));
 
-    // Proxy downstream messages (client -> upstream)
-    clientWs.on('message', (data) => {
-      if (upstream.readyState === WebSocket.OPEN) {
-        try {
-          upstream.send(data);
-        } catch {}
+    // Proxy downstream messages (client -> upstream) with server-side safety guardrails
+    clientWs.on('message', async (data) => {
+      if (upstream.readyState !== WebSocket.OPEN) return;
+      let parsed;
+      try {
+        parsed = JSON.parse(data.toString());
+      } catch {
+        return;
       }
+      const payloadType = Number(parsed?.payloadType);
+      // Enforce trading safety guardrails on outbound order & amend messages (2106 new, 2109 amend, 2110 SL/TP, 2111 close)
+      if (payloadType === 2106 || payloadType === 2109) {
+        if (killSwitchActive) {
+          clientWs.send(
+            JSON.stringify({
+              clientMsgId: parsed.clientMsgId,
+              payloadType: 2142,
+              payload: { errorCode: 'KILL_SWITCH_ACTIVE', description: 'Trading is blocked by the topbar Kill Switch.' },
+            }),
+          );
+          return;
+        }
+        if (account.environment === 'live') {
+          const latestCfg = await readConfig();
+          if (!latestCfg.enabledLiveAccounts.includes(account.handle)) {
+            clientWs.send(
+              JSON.stringify({
+                clientMsgId: parsed.clientMsgId,
+                payloadType: 2142,
+                payload: { errorCode: 'LIVE_DISABLED', description: 'Live trading is disabled for this account.' },
+              }),
+            );
+            return;
+          }
+        }
+      }
+      // Pin ctidTraderAccountId to authenticated account handle so clients cannot spoof another account
+      if (parsed && typeof parsed.payload === 'object' && parsed.payload !== null && 'ctidTraderAccountId' in parsed.payload) {
+        parsed.payload.ctidTraderAccountId = account.accountId;
+      }
+      try {
+        upstream.send(JSON.stringify(parsed));
+      } catch {}
     });
 
     // Proxy upstream messages (upstream -> client)
@@ -1643,6 +1855,6 @@ server.on('upgrade', async (req, socket, head) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`[omni-server] OmniTrading v0.1.0 server listening on http://${HOST}:${PORT}`);
+  console.log(`[omni-server] OmniTrading v${PKG_VERSION} server listening on http://${HOST}:${PORT}`);
   console.log(`[omni-server] Local config directory: ${CONFIG_DIR}`);
 });

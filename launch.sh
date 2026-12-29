@@ -5,7 +5,12 @@ set -euo pipefail
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PORT="${PORT:-${OMNI_PORT:-8787}}"
 HOST="${HOST:-${OMNI_HOST:-127.0.0.1}}"
-HEALTH_URL="http://${HOST}:${PORT}/api/health"
+DISPLAY_HOST="$HOST"
+if [[ "$DISPLAY_HOST" == "0.0.0.0" || "$DISPLAY_HOST" == "::" || "$DISPLAY_HOST" == "[::]" ]]; then
+  DISPLAY_HOST="127.0.0.1"
+fi
+APP_URL="http://${DISPLAY_HOST}:${PORT}"
+HEALTH_URL="${APP_URL}/api/health"
 
 # Locate Node binary dynamically
 NODE_BIN="$(command -v node || true)"
@@ -42,11 +47,11 @@ if ! curl -sf "$HEALTH_URL" >/dev/null 2>&1; then
   done
 fi
 
-echo "OmniTrading is ready at http://${HOST}:${PORT}"
+echo "OmniTrading is ready at ${APP_URL}"
 
 # If running on desktop, optionally launch browser or Chromium app window
 if command -v xdg-open >/dev/null 2>&1; then
-  xdg-open "http://${HOST}:${PORT}" >/dev/null 2>&1 || true
+  xdg-open "${APP_URL}" >/dev/null 2>&1 || true
 elif command -v open >/dev/null 2>&1; then
-  open "http://${HOST}:${PORT}" >/dev/null 2>&1 || true
+  open "${APP_URL}" >/dev/null 2>&1 || true
 fi

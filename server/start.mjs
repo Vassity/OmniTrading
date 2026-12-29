@@ -12,15 +12,47 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
+import { ESBUILD_PROD_ARGS } from '../scripts/build-args.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const rootDir = path.resolve(__dirname, '..');
 const distAppJs = path.join(rootDir, 'dist', 'app.js');
 
-// 1. Ensure dist/app.js exists; build automatically if missing
-if (!fs.existsSync(distAppJs)) {
-  console.log('[omni-start] dist/app.js not found. Running initial build...');
+function getLatestMtimeMs(dir) {
+  let latest = 0;
+  try {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        latest = Math.max(latest, getLatestMtimeMs(full));
+      } else if (entry.isFile()) {
+        latest = Math.max(latest, fs.statSync(full).mtimeMs);
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return latest;
+}
+
+function needsRebuild() {
+  if (!fs.existsSync(distAppJs)) return true;
+  try {
+    const distMtime = fs.statSync(distAppJs).mtimeMs;
+    const srcMtime = Math.max(
+      getLatestMtimeMs(path.join(rootDir, 'src')),
+      fs.statSync(path.join(rootDir, 'package.json')).mtimeMs,
+    );
+    return srcMtime > distMtime;
+  } catch {
+    return true;
+  }
+}
+
+// 1. Ensure dist/app.js exists and is up to date; build automatically if missing/stale
+if (needsRebuild()) {
+  console.log('[omni-start] Building dist/app.js...');
 
   // Run patch-vela
   const patchScript = path.join(rootDir, 'scripts', 'patch-vela.cjs');
@@ -41,14 +73,6 @@ if (!fs.existsSync(distAppJs)) {
     '.bin',
     isWin ? 'esbuild.cmd' : 'esbuild'
   );
-  const esbuildArgs = [
-    'src/main.ts',
-    '--bundle',
-    '--format=iife',
-    '--target=es2022',
-    '--outfile=dist/app.js',
-  ];
-
   let buildRes;
   const spawnOpts = {
     cwd: rootDir,
@@ -57,7 +81,7 @@ if (!fs.existsSync(distAppJs)) {
   };
 
   if (fs.existsSync(esbuildBin)) {
-    buildRes = spawnSync(esbuildBin, esbuildArgs, spawnOpts);
+    buildRes = spawnSync(esbuildBin, ESBUILD_PROD_ARGS, spawnOpts);
   }
 
   // Fallback: if esbuild wrapper is missing or failed to run, invoke esbuild CLI directly via Node
@@ -65,7 +89,7 @@ if (!fs.existsSync(distAppJs)) {
     const directEsbuild = path.join(rootDir, 'node_modules', 'esbuild', 'bin', 'esbuild');
     if (fs.existsSync(directEsbuild)) {
       console.log('[omni-start] Retrying build via direct esbuild script...');
-      buildRes = spawnSync(process.execPath, [directEsbuild, ...esbuildArgs], {
+      buildRes = spawnSync(process.execPath, [directEsbuild, ...ESBUILD_PROD_ARGS], {
         cwd: rootDir,
         stdio: 'inherit',
       });
@@ -92,7 +116,7 @@ const serverProcess = spawn(process.execPath, [serverScript], {
 });
 
 serverProcess.on('exit', (code) => {
-  process.exit(code || 0);
+  process.exit(code ?? 0);
 });
 
 // Forward termination signals
@@ -102,7 +126,8 @@ process.on('SIGTERM', () => serverProcess.kill('SIGTERM'));
 // 3. Optional browser auto-launch for desktop sessions
 const PORT = process.env.PORT || process.env.OMNI_PORT || 8787;
 const HOST = process.env.HOST || process.env.OMNI_HOST || '127.0.0.1';
-const appUrl = `http://${HOST}:${PORT}`;
+const browserHost = HOST === '0.0.0.0' || HOST === '::' ? '127.0.0.1' : HOST;
+const appUrl = `http://${browserHost}:${PORT}`;
 
 if (process.stdout.isTTY && !process.env.CI && !process.env.NO_OPEN) {
   setTimeout(() => {

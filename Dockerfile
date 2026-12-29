@@ -10,10 +10,10 @@ COPY package.json package-lock.json ./
 COPY scripts ./scripts
 COPY src ./src
 
-# Install dependencies and build frontend bundle
+# Install dependencies and build minified frontend bundle
 RUN npm ci --ignore-scripts && \
     node scripts/patch-vela.cjs && \
-    npx esbuild src/main.ts --bundle --format=iife --target=es2022 --outfile=dist/app.js
+    npx esbuild src/main.ts --bundle --format=iife --target=es2022 --minify --outfile=dist/app.js
 
 # Production runner image
 FROM node:20-alpine AS runner
@@ -25,9 +25,9 @@ ENV HOST=0.0.0.0
 ENV PORT=8787
 ENV OMNI_CONFIG_DIR=/app/.config/omni-trading
 
-# Copy files
-COPY package.json ./
-COPY --from=builder /app/node_modules ./node_modules
+# Copy files (install production-only runtime deps cleanly)
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts
 COPY --from=builder /app/dist ./dist
 COPY server ./server
 COPY indicators ./indicators
@@ -41,5 +41,8 @@ COPY LICENSE NOTICE THIRD_PARTY_NOTICES ./
 USER node
 
 EXPOSE 8787
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 8787) + '/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
 
 CMD ["node", "server/omni-server.mjs"]
