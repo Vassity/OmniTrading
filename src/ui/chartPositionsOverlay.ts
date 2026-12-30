@@ -22,6 +22,7 @@ import { BrokerRegistry } from '../brokers/registry';
 import type { Position } from '../brokers/types';
 import type { VelaWorkspace } from '@luxalgo/vela/workspace';
 import { normalizeSymbol, symbolsMatch, inferLotSize, quoteToUsdFactor } from '../utils/symbol';
+import { resolveChartRenderer, subscribeRendererFrame } from '../utils/velaRenderer';
 import { attachModalLifecycle } from './modal';
 import { omniIcon } from './icons';
 
@@ -417,7 +418,9 @@ export class ChartPositionsOverlay {
 
     let existing = this.cellOverlays.get(cellId);
     if (existing && existing.container.isConnected && existing.host === host) {
-      this.hookRenderer(cell);
+      if (!existing.unhookRenderer) {
+        existing.unhookRenderer = subscribeRendererFrame(resolveChartRenderer(cell), this.syncCoordinates);
+      }
       return existing;
     }
 
@@ -508,7 +511,7 @@ export class ChartPositionsOverlay {
     };
 
     this.cellOverlays.set(cellId, ctx);
-    ctx.unhookRenderer = this.hookRenderer(cell);
+    ctx.unhookRenderer = subscribeRendererFrame(resolveChartRenderer(cell), this.syncCoordinates);
     return ctx;
   }
 
@@ -529,41 +532,6 @@ export class ChartPositionsOverlay {
     }
   }
 
-  private hookRenderer(cell: any): (() => void) | null {
-    const chart = cell?.chart;
-    if (!chart) return null;
-    const renderer = (chart as any).rendererPort ?? (chart as any).orchestrator?.renderer ?? (chart as any).renderer;
-    if (!renderer || (renderer as any)._omniPositionsHooked) return null;
-    (renderer as any)._omniPositionsHooked = true;
-
-    const origRenderFrame = renderer.renderFrame;
-    if (typeof origRenderFrame === 'function') {
-      renderer.renderFrame = (...args: any[]) => {
-        const out = origRenderFrame.apply(renderer, args);
-        this.syncCoordinates();
-        return out;
-      };
-    }
-
-    const origAnimTick = renderer.animTick;
-    if (typeof origAnimTick === 'function') {
-      renderer.animTick = (...args: any[]) => {
-        const out = origAnimTick.apply(renderer, args);
-        this.syncCoordinates();
-        return out;
-      };
-    }
-
-    return () => {
-      if (typeof origRenderFrame === 'function') renderer.renderFrame = origRenderFrame;
-      if (typeof origAnimTick === 'function') renderer.animTick = origAnimTick;
-      delete (renderer as any)._omniPositionsHooked;
-    };
-  }
-
-  /**
-   * Resolves the native Vela renderer, coordinates system, and drawing projector for a cell.
-   */
   private resolveRenderer(targetCell?: any): {
     renderer: any;
     coords: any;

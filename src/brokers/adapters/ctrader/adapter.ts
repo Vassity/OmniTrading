@@ -200,19 +200,20 @@ export class CTraderAdapter implements BrokerAdapter {
       this.offQuoteTracker?.();
       this.provider?.destroy();
       this.client?.close();
-      this.client = new CtClient();
+      const nextClient = new CtClient();
+      this.client = nextClient;
       this.lightSymbolsCache = [];
       this.symbolDetailCache.clear();
       this.symbolNameById.clear();
       this.activeAccountId = numericId;
       if (numericId > 0) {
-        void this.client.connectProxy(account.handle).then(() => {
-          if (this.client) this.attachQuoteTracker(this.client);
+        void nextClient.connectProxy(account.handle).then(() => {
+          if (this.client === nextClient) this.attachQuoteTracker(nextClient);
         }).catch((err) => {
           console.error('[ctrader] Failed to connect proxy:', err);
         });
       }
-      this.provider = new CtProvider(this.client, this.activeAccountId);
+      this.provider = new CtProvider(nextClient, this.activeAccountId);
       this.activeAccount = account;
     }
     return this.provider;
@@ -410,11 +411,33 @@ export class CTraderAdapter implements BrokerAdapter {
 
   public async modifyPosition(req: ModifyPositionRequest): Promise<void> {
     if (!this.client?.connected) throw new Error('cTrader client is not connected.');
+    const hasSl = Object.prototype.hasOwnProperty.call(req, 'stopLoss');
+    const hasTp = Object.prototype.hasOwnProperty.call(req, 'takeProfit');
+    let stopLoss = req.stopLoss;
+    let takeProfit = req.takeProfit;
+
+    // Preserve omitted sibling SL/TP so partial updates (e.g. Break-Even or dragging TP)
+    // do not inadvertently clear the existing bracket on cTrader ProtoOA (payload 2110).
+    // Callers passing `{ stopLoss: undefined }` explicitly still clear that bracket.
+    if (!hasSl || !hasTp) {
+      const positions = await this.client.getPositions(this.activeAccountId);
+      const list = Array.isArray((positions as any).position) ? (positions as any).position : [];
+      const found = list.find((p: any) => String(p.positionId) === String(req.positionId));
+      if (found) {
+        if (!hasSl && typeof found.stopLoss === 'number' && found.stopLoss > 0) {
+          stopLoss = found.stopLoss;
+        }
+        if (!hasTp && typeof found.takeProfit === 'number' && found.takeProfit > 0) {
+          takeProfit = found.takeProfit;
+        }
+      }
+    }
+
     await this.client.amendPositionSLTP({
       accountId: this.activeAccountId,
       positionId: Number(req.positionId),
-      stopLoss: req.stopLoss,
-      takeProfit: req.takeProfit,
+      stopLoss,
+      takeProfit,
     });
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('omni:position-change'));

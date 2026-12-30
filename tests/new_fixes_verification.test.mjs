@@ -258,11 +258,13 @@ describe('New Fixes Verification Suite', () => {
 
   test('17. Real-time zero-latency chart position tracking on pan, zoom & scale drag', () => {
     const overlayPath = path.resolve('src/ui/chartPositionsOverlay.ts');
+    const helperPath = path.resolve('src/utils/velaRenderer.ts');
     const code = fs.readFileSync(overlayPath, 'utf8');
+    const helperCode = fs.readFileSync(helperPath, 'utf8');
 
-    assert.ok(code.includes('hookRenderer(cell: any)'), 'Must hook native Vela renderer for synchronous frame updates');
-    assert.ok(code.includes('origRenderFrame.apply'), 'Must wrap renderFrame for zero-delay canvas frame tracking');
-    assert.ok(code.includes('origAnimTick.apply'), 'Must wrap animTick for inertia/easing animation tracking');
+    assert.ok(code.includes('subscribeRendererFrame('), 'Must subscribe to native Vela renderer via shared hook registry');
+    assert.ok(helperCode.includes('origRenderFrame.apply'), 'Must wrap renderFrame for zero-delay canvas frame tracking');
+    assert.ok(helperCode.includes('origAnimTick.apply'), 'Must wrap animTick for inertia/easing animation tracking');
     assert.ok(code.includes('syncCoordinates'), 'Must provide ultra-fast coordinate synchronization without DOM rebuild');
     assert.ok(code.includes('startActiveTracking'), 'Must maintain active RAF tracking while dragging pointer/price axis');
   });

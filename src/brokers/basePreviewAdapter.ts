@@ -244,6 +244,9 @@ export abstract class BasePreviewBrokerAdapter implements BrokerAdapter {
       throw new Error('Close volume must be greater than 0.');
     }
     const isPartial = requested < pos.volume - 1e-12;
+    if (isPartial && requested < spec.stepVolume - 1e-12) {
+      throw new Error(`Partial close volume (${requested}) is below minimum step (${spec.stepVolume}) for ${spec.symbol}.`);
+    }
     const closeVol = isPartial ? roundVolumeToStep(requested, spec.stepVolume, spec.stepVolume, pos.volume) : pos.volume;
     const ratio = pos.volume > 0 ? closeVol / pos.volume : 1;
     const realizedPnL = Number((pos.unrealizedPnL * ratio).toFixed(2));

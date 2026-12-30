@@ -153,3 +153,13 @@ export function inferPipSize(symbol: unknown, price?: number): number {
   }
   return 0.0001;
 }
+
+/** Consistent synthetic spread estimate across chart, paper provider, and spread overlay. */
+export function estimateSpread(symbol: unknown, price: number): number {
+  if (!Number.isFinite(price) || price <= 0) return 0;
+  const clean = canonicalSymbol(symbol);
+  if (isForexPair(clean)) {
+    return inferPipSize(clean, price) * 1.2;
+  }
+  return price * 0.00015;
+}

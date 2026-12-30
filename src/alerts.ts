@@ -181,7 +181,9 @@ export interface AlertsSettings {
 
 export function getAlertsSettings(): AlertsSettings {
   try {
-    const raw = localStorage.getItem('vela-alerts-settings');
+    const raw =
+      localStorage.getItem('omni-alerts-settings') ||
+      localStorage.getItem('vela-alerts-settings');
     if (raw) {
       return {
         alertLines: true,

@@ -242,9 +242,9 @@ export class TradingPanel {
       this.panelEl.style.transition = 'height 0.2s ease';
       const grip = this.panelEl.querySelector('.omni-resizer-grip') as HTMLElement | null;
       if (grip) {
-        grip.style.background = 'var(--vela-border, #334155)';
-        grip.style.opacity = '0.7';
-        grip.style.width = '40px';
+        grip.style.background = 'transparent';
+        grip.style.opacity = '1';
+        grip.style.width = '36px';
       }
     }
     this.syncWorkspaceOffset(this.preferredHeight, true);
@@ -385,9 +385,8 @@ export class TradingPanel {
 
     // Fast-path: patch KPI numbers and position cells in place (preserves hover, focus, and Close All confirmation!)
     const canPatchInPlace =
-      this.closeAllConfirming ||
-      (this.lastStructureKey === structureKey &&
-        this.contentEl.querySelector('.omni-panel-unrealized-pnl') !== null);
+      this.lastStructureKey === structureKey &&
+      this.contentEl.querySelector('.omni-panel-unrealized-pnl') !== null;
     if (canPatchInPlace) {
       const pnlEl = this.contentEl.querySelector('.omni-panel-unrealized-pnl') as HTMLElement | null;
       const eqEl = this.contentEl.querySelector('.omni-panel-equity-val') as HTMLElement | null;
@@ -400,8 +399,12 @@ export class TradingPanel {
         balEl.textContent = balanceText;
       }
       if (this.isExpanded && this.activeTab === 'positions') {
+        const escapeId = (val: string) =>
+          typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+            ? CSS.escape(val)
+            : val.replace(/["\\]/g, '\\$&');
         for (const pos of this.positions) {
-          const row = this.contentEl.querySelector(`tr[data-pos-id="${CSS.escape(pos.id)}"]`);
+          const row = this.contentEl.querySelector(`tr[data-pos-id="${escapeId(pos.id)}"]`);
           if (!row) continue;
           const curEl = row.querySelector('.omni-pos-cur');
           const pEl = row.querySelector('.omni-pos-pnl') as HTMLElement | null;
@@ -513,6 +516,7 @@ export class TradingPanel {
         const tab = btn.getAttribute('data-tab') as any;
         if (tab) {
           this.activeTab = tab;
+          this.closeAllConfirming = false;
           this.render();
         }
       });

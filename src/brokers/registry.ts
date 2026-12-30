@@ -11,6 +11,7 @@
 
 import type { BrokerAdapter, BrokerAccount, OrderHistoryEntry, Position, OrderRequest, OrderResult, ModifyPositionRequest } from './types';
 import { readJsonStorage, writeJsonStorage, isPlainObject } from '../utils/storage';
+import * as api from '../api';
 import { PaperTradingAdapter } from './adapters/paper/adapter';
 import { CTraderAdapter } from './adapters/ctrader/adapter';
 import { IBKRAdapter } from './adapters/ibkr/adapter';
@@ -201,6 +202,26 @@ export class BrokerRegistry {
     if (!adapter || typeof adapter.placeOrder !== 'function') {
       throw new Error(`Active broker '${adapter?.name || 'unknown'}' does not support order execution.`);
     }
+
+    // Enforce server-side Kill Switch, max order volume, and live-account guardrails in browser sessions
+    if (typeof window !== 'undefined' && typeof fetch === 'function') {
+      const account = this.getActiveAccount();
+      try {
+        await api.validateOrder({
+          symbol: order.symbol,
+          side: order.side,
+          volume: order.volume,
+          environment: account?.environment || 'paper',
+          accountHandle: account?.handle,
+        });
+      } catch (err: any) {
+        return {
+          success: false,
+          error: err?.message || 'Order blocked by server trading guardrails.',
+        };
+      }
+    }
+
     const res = await adapter.placeOrder(order);
     this.notify();
     return res;

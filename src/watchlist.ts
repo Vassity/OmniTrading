@@ -202,7 +202,7 @@ export class WatchlistManager {
         const target = e.target as HTMLElement | null;
         if (!target?.closest('.vw-opt-dropdown')) {
           const optMenu = this.dockEl?.querySelector('.vw-opt-menu') as HTMLElement | null;
-          if (optMenu && optMenu.style.display === 'block') {
+          if (optMenu && optMenu.style.display !== 'none' && optMenu.style.display !== '') {
             optMenu.style.display = 'none';
           }
         }

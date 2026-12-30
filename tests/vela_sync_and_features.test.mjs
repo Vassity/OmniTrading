@@ -82,16 +82,16 @@ describe('Vela Sync & New Ergonomics Verification Suite', () => {
     assert.ok(alertsCode.includes('playSynthesizedExecutionSound'), 'alerts.ts must provide Web Audio fallback for order executions');
   });
 
-  test('7. Real-Time Spread Visualizer Mid-Point Badge', () => {
+  test('7. Real-Time Spread Visualizer Topbar Chip & Bid/Ask Overlay', () => {
     const spreadCode = fs.readFileSync(path.join(ROOT, 'src', 'spread.ts'), 'utf8');
-    assert.ok(spreadCode.includes('omni-spread-mid-badge'), 'spread.ts must create omni-spread-mid-badge element');
-    assert.ok(spreadCode.includes('Spread ${spreadPips} pips'), 'spread.ts must display pips in mid badge');
-    assert.ok(spreadCode.includes('const midY = (yAsk + yBid) / 2;'), 'spread.ts must calculate midY coordinate');
+    assert.ok(spreadCode.includes('omni-spread-mid-badge'), 'spread.ts must keep omni-spread-mid-badge element');
+    assert.ok(spreadCode.includes('${spreadPips} pips'), 'spread.ts must display pips in topbar chip');
+    assert.ok(spreadCode.includes('omni-spread-ask-badge') && spreadCode.includes('omni-spread-bid-badge'), 'spread.ts must render bid/ask badges');
   });
 
   test('8. Upstream Patch Enhancements: Zag-js Menu Stability and Indicator Deduplication', () => {
     const patchCode = fs.readFileSync(path.join(ROOT, 'scripts', 'patch-vela.cjs'), 'utf8');
-    assert.ok(patchCode.includes('seenNames = new Set()'), 'patch-vela must deduplicate indicator manifest instances');
+    assert.ok(patchCode.includes('seenIds = new Set()') && patchCode.includes('!seenIds.has(h.id)'), 'patch-vela must deduplicate indicator manifest instances by handle id');
     assert.ok(patchCode.includes('onPointerDownOutside'), 'patch-vela must patch zag-js onPointerDownOutside');
     assert.ok(patchCode.includes('dropdownMenuController'), 'patch-vela must patch vela-ui dropdownMenuController');
     assert.ok(patchCode.includes('markStateDirty'), 'patch-vela must support markStateDirty persistence');

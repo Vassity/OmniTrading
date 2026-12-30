@@ -263,7 +263,7 @@ export class ReplayManager {
       closeBtn.style.borderColor = 'rgba(239, 68, 68, 0.4)';
     });
     closeBtn.addEventListener('mouseleave', () => {
-      closeBtn.style.color = '#94a3b8';
+      closeBtn.style.color = 'var(--omni-fg)';
       closeBtn.style.borderColor = 'transparent';
     });
     closeBtn.addEventListener('click', () => this.close());
@@ -526,7 +526,7 @@ export class ReplayManager {
       }
 
       // DOM fallback: pointerup directly on cell container
-      const cellEl: HTMLElement | null = cell.element ?? cell.chart?.orchestrator?.element ?? null;
+      const cellEl: HTMLElement | null = cell.host ?? cell.element ?? cell.chart?.orchestrator?.element ?? null;
       if (cellEl) {
         const onPointerUp = (e: PointerEvent) => {
           if (!this.jumpMode || this.jumpExecuted) return;

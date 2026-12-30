@@ -17,7 +17,7 @@ import type {
   Unsubscribe,
 } from '@luxalgo/vela';
 import { timeframeToMs, isTickTimeframe, parseTickCount, isRangeTimeframe } from '../../../utils/timeframe';
-import { isForexPair } from '../../../utils/symbol';
+import { isForexPair, estimateSpread } from '../../../utils/symbol';
 
 export interface MarketSymbolSpec {
   ticker: string;
@@ -280,7 +280,7 @@ export class UniversalMarketDataProvider implements DataProvider {
         }
 
         // Notify quote listeners (Quick Trade & spread visualizer)
-        const spread = (spec?.pipPosition ? 1.2 / Math.pow(10, spec.pipPosition) : tickStep * 2);
+        const spread = estimateSpread(clean, newClose);
         const bid = Number((newClose - spread / 2).toFixed(digits));
         const ask = Number((newClose + spread / 2).toFixed(digits));
         for (const cb of this.quoteCallbacks) {

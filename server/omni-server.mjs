@@ -18,7 +18,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { spawnSync, execFile } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -292,15 +292,18 @@ function resolveYahooTimeframe(tf) {
   }
   const s = raw.toLowerCase();
   if (s.endsWith('t')) {
-    const ticks = parseInt(s, 10) || 100;
+    const parsed = parseInt(s, 10);
+    const ticks = parsed > 0 ? parsed : 100;
     return { interval: '1m', range: '1d', tickBars: ticks };
   }
   if (s.endsWith('r')) {
-    const range = parseInt(s, 10) || 10;
+    const parsed = parseInt(s, 10);
+    const range = parsed > 0 ? parsed : 10;
     return { interval: '1m', range: '1d', rangeBars: range };
   }
   if (s.endsWith('s')) {
-    const sec = parseInt(s, 10) || 15;
+    const parsed = parseInt(s, 10);
+    const sec = parsed > 0 ? Math.min(59, parsed) : 15;
     return { interval: '1m', range: '1d', subMinuteSeconds: sec };
   }
   if (s === '1' || s === '1m') return { interval: '1m', range: '2d' };
@@ -308,30 +311,52 @@ function resolveYahooTimeframe(tf) {
   if (s === '3' || s === '3m') return { interval: '2m', range: '5d' };
   if (s === '4' || s === '4m') return { interval: '5m', range: '5d' };
   if (s === '5' || s === '5m') return { interval: '5m', range: '5d' };
-  if (s === '10' || s === '10m') return { interval: '5m', range: '5d' };
+  if (s === '10' || s === '10m') return { interval: '5m', range: '5d', aggregateMinutes: 10 };
   if (s === '12' || s === '12m') return { interval: '15m', range: '10d' };
   if (s === '15' || s === '15m') return { interval: '15m', range: '10d' };
   if (s === '30' || s === '30m') return { interval: '30m', range: '1mo' };
-  if (s === '45' || s === '45m') return { interval: '15m', range: '1mo' };
-  if (
-    s === '60' || s === '1h' ||
-    s === '120' || s === '2h' ||
-    s === '180' || s === '3h' ||
-    s === '240' || s === '4h' ||
-    s === '360' || s === '6h' ||
-    s === '480' || s === '8h' ||
-    s === '720' || s === '12h'
-  ) {
-    return { interval: '60m', range: '3mo' };
-  }
-  if (s === 'd' || s === '1d' || s === '1440' || s === '2d' || s === '2880' || s === '3d' || s === '4320') {
-    return { interval: '1d', range: '1y' };
-  }
+  if (s === '45' || s === '45m') return { interval: '15m', range: '1mo', aggregateMinutes: 45 };
+  if (s === '60' || s === '1h') return { interval: '60m', range: '3mo' };
+  if (s === '120' || s === '2h') return { interval: '60m', range: '3mo', aggregateMinutes: 120 };
+  if (s === '180' || s === '3h') return { interval: '60m', range: '3mo', aggregateMinutes: 180 };
+  if (s === '240' || s === '4h') return { interval: '60m', range: '3mo', aggregateMinutes: 240 };
+  if (s === '360' || s === '6h') return { interval: '60m', range: '3mo', aggregateMinutes: 360 };
+  if (s === '480' || s === '8h') return { interval: '60m', range: '3mo', aggregateMinutes: 480 };
+  if (s === '720' || s === '12h') return { interval: '60m', range: '3mo', aggregateMinutes: 720 };
+  if (s === 'd' || s === '1d' || s === '1440') return { interval: '1d', range: '1y' };
+  if (s === '2d' || s === '2880') return { interval: '1d', range: '1y', aggregateMinutes: 2880 };
+  if (s === '3d' || s === '4320') return { interval: '1d', range: '1y', aggregateMinutes: 4320 };
   if (s === 'w' || s === '1w' || s === '10080') return { interval: '1wk', range: '2y' };
   if (s === '1mo' || s === '3mo' || s === '43200' || s === '129600' || s === '518400' || s === '1y') {
     return { interval: '1mo', range: '5y' };
   }
   return { interval: '15m', range: '5d' };
+}
+
+function aggregateMarketBars(bars, bucketMinutes) {
+  const bucketMs = bucketMinutes * 60 * 1000;
+  if (!Number.isFinite(bucketMs) || bucketMs <= 0) return bars;
+  const buckets = new Map();
+  for (const bar of bars) {
+    const key = Math.floor(bar.time / bucketMs) * bucketMs;
+    const cur = buckets.get(key);
+    if (!cur) {
+      buckets.set(key, {
+        time: key,
+        open: bar.open,
+        high: bar.high,
+        low: bar.low,
+        close: bar.close,
+        volume: bar.volume || 0,
+      });
+    } else {
+      cur.high = Math.max(cur.high, bar.high);
+      cur.low = Math.min(cur.low, bar.low);
+      cur.close = bar.close;
+      cur.volume += bar.volume || 0;
+    }
+  }
+  return [...buckets.values()].sort((a, b) => a.time - b.time);
 }
 
 function generateSyntheticBars(symbol, count = 300, intervalMinutes = 15, subMinuteSeconds = 0, tickCount = 0) {
@@ -367,8 +392,8 @@ function generateSyntheticBars(symbol, count = 300, intervalMinutes = 15, subMin
 
 async function fetchMarketBars(symbol, tf) {
   const clean = symbol.toUpperCase().replace(/[^A-Z0-9]/g, '');
-  const { interval, range, subMinuteSeconds, tickBars, rangeBars } = resolveYahooTimeframe(tf);
-  const cacheKey = `${clean}:${interval}:${range}:${subMinuteSeconds || 0}:${tickBars || 0}:${rangeBars || 0}`;
+  const { interval, range, subMinuteSeconds, tickBars, rangeBars, aggregateMinutes } = resolveYahooTimeframe(tf);
+  const cacheKey = `${clean}:${interval}:${range}:${subMinuteSeconds || 0}:${tickBars || 0}:${rangeBars || 0}:${aggregateMinutes || 0}`;
   const cached = marketDataCache.get(cacheKey);
 
   if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
@@ -457,8 +482,9 @@ async function fetchMarketBars(symbol, tf) {
                 return subBars;
               }
 
-              setCachedBars(cacheKey, bars);
-              return bars;
+              const finalBars = aggregateMinutes ? aggregateMarketBars(bars, aggregateMinutes) : bars;
+              setCachedBars(cacheKey, finalBars);
+              return finalBars;
             }
           }
         }
@@ -467,11 +493,11 @@ async function fetchMarketBars(symbol, tf) {
       }
     }
 
-    const intervalMinutes = interval.endsWith('m')
+    const intervalMinutes = aggregateMinutes || (interval.endsWith('m')
       ? parseInt(interval, 10)
       : interval.endsWith('d')
       ? 1440
-      : 15;
+      : 15);
     const fallback = generateSyntheticBars(clean, 300, intervalMinutes || 15, subMinuteSeconds || 0);
     setCachedBars(cacheKey, fallback);
     return fallback;
@@ -832,6 +858,13 @@ const TOKEN_LOGIN_HTML = `<!DOCTYPE html>
 </body>
 </html>`;
 
+const ALLOWED_HOSTS_ENV = new Set(
+  String(process.env.OMNI_ALLOWED_HOSTS || '')
+    .split(',')
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean),
+);
+
 function validateSecurity(req, res) {
   // 1. Validate Host header strictly (prevent DNS rebinding such as localhost.evil.com)
   const hostname = parseHostname(req.headers.host);
@@ -840,16 +873,18 @@ function validateSecurity(req, res) {
     hostname === 'localhost' ||
     hostname === '127.0.0.1' ||
     hostname === '::1' ||
-    (configuredHost === '0.0.0.0' && Boolean(hostname)) ||
-    (Boolean(configuredHost) && hostname === configuredHost);
+    ALLOWED_HOSTS_ENV.has(hostname) ||
+    (configuredHost !== '0.0.0.0' && Boolean(configuredHost) && hostname === configuredHost) ||
+    (configuredHost === '0.0.0.0' && ALLOWED_HOSTS_ENV.size === 0 && Boolean(AUTH_TOKEN) && Boolean(hostname));
 
   if (!isHostValid) {
     sendJson(res, 403, { error: 'Forbidden: Invalid Host header' });
     return false;
   }
 
-  // Cross-Origin check for state-changing requests
-  if (['POST', 'PUT', 'DELETE'].includes(req.method || '')) {
+  // Cross-Origin check for state-changing requests and WebSocket upgrades (CSWSH protection)
+  const isUpgrade = String(req.headers.upgrade || '').toLowerCase() === 'websocket';
+  if (isUpgrade || ['POST', 'PUT', 'DELETE'].includes(req.method || '')) {
     const origin = req.headers.origin;
     if (origin) {
       let originHostname = '';
@@ -1398,11 +1433,19 @@ const server = http.createServer(async (req, res) => {
       const bars = await fetchMarketBars(sym, '1');
       const latest = bars[bars.length - 1];
       const price = latest ? latest.close : 1.0;
-      const spread = price * 0.00012;
+      const cleanSym = sym.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const fxCodes = new Set(['USD', 'EUR', 'GBP', 'JPY', 'CHF', 'CAD', 'AUD', 'NZD']);
+      const isFx = cleanSym.length === 6 && fxCodes.has(cleanSym.slice(0, 3)) && fxCodes.has(cleanSym.slice(3, 6));
+      const spread = isFx
+        ? (cleanSym.endsWith('JPY') ? 0.01 : 0.0001) * 1.2
+        : price * 0.00015;
+      const digits = isFx
+        ? (cleanSym.endsWith('JPY') ? 3 : 5)
+        : price >= 100 ? 2 : price >= 1 ? 4 : 6;
       sendJson(res, 200, {
         symbol: sym,
-        bid: Number((price - spread / 2).toFixed(5)),
-        ask: Number((price + spread / 2).toFixed(5)),
+        bid: Number((price - spread / 2).toFixed(digits)),
+        ask: Number((price + spread / 2).toFixed(digits)),
         time: latest ? latest.time : Date.now(),
       });
       return;
@@ -1498,85 +1541,102 @@ const server = http.createServer(async (req, res) => {
       }
 
       try {
-        const statusRes = spawnSync('git', ['status', '--porcelain'], {
+        const { stdout: statusOut } = await execFileAsync('git', ['status', '--porcelain'], {
           cwd: APP_DIR,
           encoding: 'utf8',
           timeout: 10000,
         });
-        if (statusRes.status === 0 && statusRes.stdout.trim()) {
+        if (statusOut.trim()) {
           sendJson(res, 409, {
             success: false,
             error: 'Working tree has uncommitted changes. Commit or stash your edits before running auto-update.',
           });
           return;
         }
-        const branchRes = spawnSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
+        const { stdout: branchOut } = await execFileAsync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
           cwd: APP_DIR,
           encoding: 'utf8',
           timeout: 5000,
         });
-        const branch = branchRes.stdout?.trim() || '';
-        if (!branch || branch === 'HEAD') {
+        const branch = branchOut.trim();
+        if (branch !== 'main') {
           sendJson(res, 409, {
             success: false,
-            error: 'Repository is in detached HEAD state. Switch to main before running auto-update.',
+            error: `Auto-update only supports the "main" branch (currently on "${branch || 'HEAD'}"). Switch to main before updating.`,
           });
           return;
         }
 
         console.log('[omni-update] Pulling latest changes from remote...');
         const isWin = process.platform === 'win32';
-        const pullRes = spawnSync('git', ['pull', '--rebase', 'origin', 'main'], {
-          cwd: APP_DIR,
-          encoding: 'utf8',
-          timeout: 45000,
-        });
-
-        if (pullRes.status !== 0) {
-          console.error('[omni-update] git pull failed:', pullRes.stderr || pullRes.stdout);
+        try {
+          await execFileAsync('git', ['pull', '--rebase', 'origin', 'main'], {
+            cwd: APP_DIR,
+            encoding: 'utf8',
+            timeout: 45000,
+          });
+        } catch (pullErr) {
+          console.error('[omni-update] git pull failed:', pullErr.stderr || pullErr.stdout || pullErr.message);
           sendJson(res, 500, {
             success: false,
-            error: `git pull failed: ${pullRes.stderr || pullRes.stdout || 'Unknown error'}`,
+            error: `git pull failed: ${pullErr.stderr || pullErr.stdout || pullErr.message || 'Unknown error'}`,
           });
           return;
         }
 
         console.log('[omni-update] Running patch-vela.cjs...');
-        const patchRes = spawnSync(process.execPath, [path.join(APP_DIR, 'scripts', 'patch-vela.cjs')], {
-          cwd: APP_DIR,
-          encoding: 'utf8',
-          timeout: 20000,
-        });
-        if (patchRes.status !== 0) {
-          console.warn('[omni-update] patch-vela.cjs notice:', patchRes.stderr);
+        try {
+          await execFileAsync(process.execPath, [path.join(APP_DIR, 'scripts', 'patch-vela.cjs')], {
+            cwd: APP_DIR,
+            encoding: 'utf8',
+            timeout: 20000,
+          });
+        } catch (patchErr) {
+          console.error('[omni-update] patch-vela.cjs failed:', patchErr.stderr || patchErr.stdout || patchErr.message);
+          sendJson(res, 500, {
+            success: false,
+            error: `patch-vela.cjs failed: ${patchErr.stderr || patchErr.stdout || patchErr.message || 'Unknown error'}`,
+          });
+          return;
         }
 
         console.log('[omni-update] Rebuilding application bundle...');
         const esbuildBin = path.join(APP_DIR, 'node_modules', '.bin', isWin ? 'esbuild.cmd' : 'esbuild');
+        let buildSucceeded = false;
+        let lastBuildError = '';
 
-        let buildRes;
         if (fsSync.existsSync(esbuildBin)) {
-          buildRes = spawnSync(esbuildBin, ESBUILD_PROD_ARGS, {
-            cwd: APP_DIR,
-            encoding: 'utf8',
-            shell: isWin,
-            timeout: 30000,
-          });
+          try {
+            await execFileAsync(esbuildBin, ESBUILD_PROD_ARGS, {
+              cwd: APP_DIR,
+              encoding: 'utf8',
+              shell: isWin,
+              timeout: 30000,
+            });
+            buildSucceeded = true;
+          } catch (err) {
+            lastBuildError = err.stderr || err.message || '';
+          }
         }
-        if (!buildRes || buildRes.status !== 0) {
+        if (!buildSucceeded) {
           const directEsbuild = path.join(APP_DIR, 'node_modules', 'esbuild', 'bin', 'esbuild');
-          buildRes = spawnSync(process.execPath, [directEsbuild, ...ESBUILD_PROD_ARGS], {
-            cwd: APP_DIR,
-            encoding: 'utf8',
-            timeout: 30000,
-          });
+          try {
+            await execFileAsync(process.execPath, [directEsbuild, ...ESBUILD_PROD_ARGS], {
+              cwd: APP_DIR,
+              encoding: 'utf8',
+              timeout: 30000,
+            });
+            buildSucceeded = true;
+          } catch (err) {
+            lastBuildError = err.stderr || err.message || lastBuildError;
+          }
         }
 
-        if (buildRes && buildRes.status !== 0) {
-          console.error('[omni-update] esbuild failed:', buildRes.stderr);
+        if (!buildSucceeded) {
+          console.error('[omni-update] esbuild failed:', lastBuildError);
           sendJson(res, 500, {
             success: false,
-            error: `Failed to compile bundle: ${buildRes.stderr || 'Build failed'}`,
+            error: `Failed to compile bundle: ${lastBuildError || 'Build failed'}`,
           });
           return;
         }
@@ -1726,6 +1786,14 @@ wss.on('connection', async (clientWs, req) => {
   }
 
   const pending = new Map();
+  let clientReady = false;
+  const detachUpstream = attachUpstream(upstream, pending, (message) => {
+    if (clientReady && clientWs.readyState === WebSocket.OPEN) {
+      try {
+        clientWs.send(JSON.stringify(message));
+      } catch {}
+    }
+  });
   const clearAllPending = () => {
     for (const entry of pending.values()) {
       clearTimeout(entry.timer);
@@ -1735,6 +1803,7 @@ wss.on('connection', async (clientWs, req) => {
   };
 
   upstream.on('error', (err) => {
+    detachUpstream();
     clearAllPending();
     try {
       clientWs.send(JSON.stringify({ payloadType: -2, payload: { error: err.message || 'Upstream error' } }));
@@ -1743,16 +1812,21 @@ wss.on('connection', async (clientWs, req) => {
   });
 
   upstream.on('close', () => {
+    detachUpstream();
     clearAllPending();
     try { clientWs.close(); } catch {}
   });
 
   clientWs.on('close', () => {
+    detachUpstream();
     clearAllPending();
     try { upstream.close(); } catch {}
   });
 
   try {
+    if (!config.app?.clientId || !config.app?.clientSecret) {
+      throw new Error('cTrader app credentials are not configured.');
+    }
     await waitOpen(upstream);
     // Authenticate application
     await sendRequest(upstream, pending, 2100, {
@@ -1765,7 +1839,8 @@ wss.on('connection', async (clientWs, req) => {
       accessToken: config.tokens.accessToken,
     });
 
-    // Notify client ready
+    // Notify client ready before forwarding unsolicited upstream events
+    clientReady = true;
     clientWs.send(JSON.stringify({ payloadType: -2, payload: { ready: true } }));
 
     // Proxy downstream messages (client -> upstream) with server-side safety guardrails
@@ -1778,7 +1853,8 @@ wss.on('connection', async (clientWs, req) => {
         return;
       }
       const payloadType = Number(parsed?.payloadType);
-      // Enforce trading safety guardrails on outbound order & amend messages (2106 new, 2109 amend, 2110 SL/TP, 2111 close)
+      // Enforce trading safety guardrails on new/amend order messages (2106 new, 2109 amend order).
+      // Closing positions (2111) remains permitted during kill switch so users can exit risk.
       if (payloadType === 2106 || payloadType === 2109) {
         if (killSwitchActive) {
           clientWs.send(
@@ -1812,16 +1888,9 @@ wss.on('connection', async (clientWs, req) => {
         upstream.send(JSON.stringify(parsed));
       } catch {}
     });
-
-    // Proxy upstream messages (upstream -> client)
-    attachUpstream(upstream, pending, (message) => {
-      if (clientWs.readyState === WebSocket.OPEN) {
-        try {
-          clientWs.send(JSON.stringify(message));
-        } catch {}
-      }
-    });
   } catch (err) {
+    detachUpstream();
+    clearAllPending();
     try {
       clientWs.send(JSON.stringify({ payloadType: -2, payload: { error: err.message || 'cTrader authentication failed' } }));
       clientWs.close();

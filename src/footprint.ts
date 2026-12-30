@@ -124,6 +124,7 @@ export class FootprintDataManager {
   private levelIndex = new Map<string, Map<number, FootprintLevel>>();
   private lastSettingsKey = '';
   private prevTickPrice = 0;
+  private lastTickSig = '';
   private listenerAbort: AbortController | null = null;
 
   public static getInstance(): FootprintDataManager {
@@ -141,30 +142,35 @@ export class FootprintDataManager {
     if (typeof window === 'undefined') return;
     this.listenerAbort = new AbortController();
 
-    window.addEventListener(
-      'vela:price-tick',
-      ((e: CustomEvent) => {
-        const detail = e.detail;
-        if (!detail) return;
-        const { symbol, price, bid, ask, time, volume } = detail;
-        if (!price || !Number.isFinite(price)) return;
+    const onTick = ((e: CustomEvent) => {
+      const detail = e.detail;
+      if (!detail) return;
+      const { symbol, price, bid, ask, time, volume } = detail;
+      if (!price || !Number.isFinite(price)) return;
 
-        const tradeTime = Number(time || Date.now());
-        const isAggressiveBuy = ask > 0 ? price >= ask : price > this.prevTickPrice;
-        const isAggressiveSell = bid > 0 ? price <= bid : price < this.prevTickPrice;
-        this.prevTickPrice = price;
+      const tradeTime = Number(time || Date.now());
+      const sym = String(symbol || 'DEFAULT');
+      const tradeVol = Math.max(1, Number(volume) || 1);
+      // Deduplicate providers (e.g. cTrader) that dispatch both vela:price-tick and omni:price-tick
+      const sig = `${sym}:${detail.time ?? ''}:${price}:${tradeVol}`;
+      if (detail.time != null && sig === this.lastTickSig) return;
+      this.lastTickSig = sig;
 
-        const tradeVol = Math.max(1, Number(volume) || 1);
-        this.recordLiveTrade(
-          tradeTime,
-          price,
-          isAggressiveBuy ? tradeVol : 0,
-          isAggressiveSell ? tradeVol : 0,
-          String(symbol || 'DEFAULT'),
-        );
-      }) as EventListener,
-      { signal: this.listenerAbort.signal },
-    );
+      const isAggressiveBuy = ask > 0 ? price >= ask : price > this.prevTickPrice;
+      const isAggressiveSell = bid > 0 ? price <= bid : price < this.prevTickPrice;
+      this.prevTickPrice = price;
+
+      this.recordLiveTrade(
+        tradeTime,
+        price,
+        isAggressiveBuy ? tradeVol : 0,
+        isAggressiveSell ? tradeVol : 0,
+        sym,
+      );
+    }) as EventListener;
+
+    window.addEventListener('vela:price-tick', onTick, { signal: this.listenerAbort.signal });
+    window.addEventListener('omni:price-tick', onTick, { signal: this.listenerAbort.signal });
   }
 
   public recordLiveTrade(time: number, price: number, buyVol: number, sellVol: number, symbol = 'DEFAULT'): void {
@@ -262,8 +268,10 @@ export class FootprintDataManager {
     const settings = getFootprintSettings();
     const settingsKey = `${settings.rowSizeTicks}:${settings.valueAreaPercent}:${settings.imbalanceRatio}`;
     if (settingsKey !== this.lastSettingsKey) {
-      this.barsData.clear();
-      this.levelIndex.clear();
+      // Clear only cached historical footprints; preserve accumulated live trade buckets
+      for (const k of this.barsData.keys()) {
+        if (!k.startsWith('live:')) this.barsData.delete(k);
+      }
       this.lastSettingsKey = settingsKey;
     }
 
@@ -487,7 +495,7 @@ class FootprintRendererLayer {
       ctx.lineTo(Math.round(x) + 0.5, yLow);
       ctx.stroke();
 
-      const fpBar = this.dataManager.getOrCreateBarFootprint(bar);
+      const fpBar = this.dataManager.getOrCreateBarFootprint(bar, String(args.symbol || 'DEFAULT'));
       const levels = fpBar.levels;
       if (!levels || levels.length === 0) continue;
 
@@ -522,26 +530,12 @@ class FootprintRendererLayer {
 
           if (isPos) {
             ctx.fillRect(x + 0.5, rowTop, barLen, rowH);
-          } else if (settings.cellsShow === 'volume') {
-          const volRatio = lvl.totalVolume / maxVol;
-          const barLen = settings.barLengths === 'profile' ? barW * volRatio : barW;
-          const isBuyDom = lvl.delta >= 0;
-          ctx.fillStyle = this.getAlphaShading(isBuyDom ? '#22c55e' : '#ef4444', volRatio, settings);
-          ctx.fillRect(x - barLen / 2, rowTop, barLen, rowH);
-
-          if (settings.showNumbers && pxPerBar >= 28 && rowH >= 11) {
-            ctx.font = '9px tabular-nums -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-            ctx.textBaseline = 'middle';
-            ctx.textAlign = 'center';
-            ctx.fillStyle = '#ffffff';
-            ctx.fillText(this.formatCompactVol(lvl.totalVolume), x, rowTop + rowH / 2);
-          }
-        } else {
+          } else {
             ctx.fillRect(x - barLen, rowTop, barLen, rowH);
           }
 
           if (settings.showNumbers && pxPerBar >= 32 && rowH >= 11) {
-            ctx.font = '9px tabular-nums -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+            ctx.font = '9px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
             ctx.textBaseline = 'middle';
             ctx.fillStyle = '#ffffff';
             ctx.textAlign = 'center';
@@ -562,7 +556,7 @@ class FootprintRendererLayer {
           ctx.fillRect(x - blockW / 2, rowTop, blockW, rowH);
 
           if (settings.showNumbers && pxPerBar >= 30 && rowH >= 11) {
-            ctx.font = 'bold 9px tabular-nums -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+            ctx.font = 'bold 9px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
             ctx.textBaseline = 'middle';
             ctx.textAlign = 'center';
             ctx.fillStyle = '#ffffff';
@@ -576,7 +570,7 @@ class FootprintRendererLayer {
           ctx.fillRect(x - barLen / 2, rowTop, barLen, rowH);
 
           if (settings.showNumbers && pxPerBar >= 28 && rowH >= 11) {
-            ctx.font = '9px tabular-nums -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+            ctx.font = '9px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
             ctx.textBaseline = 'middle';
             ctx.textAlign = 'center';
             ctx.fillStyle = '#ffffff';
@@ -618,7 +612,7 @@ class FootprintRendererLayer {
 
           // Bid x Ask Numbers
           if (settings.showNumbers && pxPerBar >= 36 && rowH >= 11) {
-            ctx.font = '9px tabular-nums -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+            ctx.font = '9px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
             ctx.textBaseline = 'middle';
 
             // Left (Bid)
@@ -703,7 +697,7 @@ class FootprintRendererLayer {
       const colW = Math.max(16, pxPerBar * 0.92);
       const colLeft = x - colW / 2;
 
-      ctx.font = 'bold 9px tabular-nums -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+      ctx.font = 'bold 9px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
       ctx.textAlign = 'center';
 
       // 1. Volume

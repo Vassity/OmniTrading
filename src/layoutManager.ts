@@ -400,9 +400,11 @@ export function addChartCell(
     if (newCell) {
       ws.setActiveCell(nextId);
 
-      // A. Duplicate active theme to workspace and the new chart
+      // A. Duplicate theme to new chart without overwriting distinct quad themes
       const currentThemeId = getSavedThemeId();
-      applyTheme(workspace, currentThemeId);
+      if (!ws.disableThemeCascade) {
+        applyTheme(workspace, currentThemeId);
+      }
       const allThemes = getAllThemes();
       const currentThemePreset = allThemes.find((t) => t.id === currentThemeId) || BUILTIN_THEMES[0];
       if (newCell.chart?.setTheme) {

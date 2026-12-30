@@ -358,6 +358,7 @@ export class PineScriptEditor {
       }
     });
 
+    const resetBtnHtml = `${omniIcon('rotateCcw', 12)} Reset`;
     resetBtn.addEventListener('click', () => {
       if (resetBtn.dataset.confirm !== '1') {
         resetBtn.dataset.confirm = '1';
@@ -365,13 +366,13 @@ export class PineScriptEditor {
         if (resetConfirmTimer) clearTimeout(resetConfirmTimer);
         resetConfirmTimer = setTimeout(() => {
           resetBtn.dataset.confirm = '0';
-          resetBtn.textContent = 'Reset Template';
+          resetBtn.innerHTML = resetBtnHtml;
         }, 3000);
         return;
       }
       if (resetConfirmTimer) clearTimeout(resetConfirmTimer);
       resetBtn.dataset.confirm = '0';
-      resetBtn.textContent = 'Reset Template';
+      resetBtn.innerHTML = resetBtnHtml;
       textarea.value = DEFAULT_PINE_TEMPLATE;
       isDirty = true;
       updateLineNumbers();

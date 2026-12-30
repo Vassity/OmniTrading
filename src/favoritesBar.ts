@@ -13,22 +13,38 @@ const STORAGE_FAV_POS = 'omni-fav-bar-pos';
 
 // Common drawing tool icons (16x16 SVG)
 const TOOL_ICONS: Record<string, string> = {
-  'trend-line': '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><line x1="2.5" y1="13.5" x2="13.5" y2="2.5"/><circle cx="2.5" cy="13.5" r="1.5" fill="currentColor"/><circle cx="13.5" cy="2.5" r="1.5" fill="currentColor"/></svg>',
-  'ray': '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><line x1="2.5" y1="13.5" x2="14.5" y2="1.5"/><circle cx="2.5" cy="13.5" r="1.5" fill="currentColor"/><polyline points="10.5,1.5 14.5,1.5 14.5,5.5"/></svg>',
-  'horizontal-line': '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><line x1="1" y1="8" x2="15" y2="8"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/></svg>',
-  'horizontal-ray': '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><line x1="4" y1="8" x2="15" y2="8"/><circle cx="4" cy="8" r="1.5" fill="currentColor"/><polyline points="11,5 15,8 11,11"/></svg>',
-  'vertical-line': '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><line x1="8" y1="1" x2="8" y2="15"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/></svg>',
-  'cross-line': '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><line x1="8" y1="1" x2="8" y2="15"/><line x1="1" y1="8" x2="15" y2="8"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/></svg>',
-  'fib-retracement': '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><line x1="1.5" y1="3" x2="14.5" y2="3"/><line x1="1.5" y1="7" x2="14.5" y2="7"/><line x1="1.5" y1="10" x2="14.5" y2="10"/><line x1="1.5" y1="13" x2="14.5" y2="13"/><line x1="2" y1="13" x2="14" y2="3" stroke-dasharray="2 2"/></svg>',
-  'rectangle': '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2.5" y="4" width="11" height="8" rx="1"/></svg>',
-  'brush': '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M12 2.5a2 2 0 0 1 2 2c0 1.5-2.5 3.5-4 4.5L7 6l2.5-3.5L12 2.5z"/><path d="M7 6 3.5 9.5a2.5 2.5 0 0 0-.5 2.5L2 14l2-.5a2.5 2.5 0 0 0 2.5-.5L10 9.5"/></svg>',
-  'text': '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><polyline points="2.5,4 8,4 13.5,4"/><line x1="8" y1="4" x2="8" y2="13.5"/><line x1="5.5" y1="13.5" x2="10.5" y2="13.5"/></svg>',
-  'arrow': '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><line x1="2.5" y1="13.5" x2="13.5" y2="2.5"/><polyline points="7.5,2.5 13.5,2.5 13.5,8.5"/></svg>',
-  'parallel-channel': '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><line x1="2" y1="10" x2="14" y2="4"/><line x1="2" y1="14" x2="14" y2="8"/><line x1="2" y1="12" x2="14" y2="6" stroke-dasharray="2 2"/></svg>',
-  'extended-line': '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><line x1="0.5" y1="14.5" x2="15.5" y2="1.5"/><circle cx="5" cy="10" r="1.5" fill="currentColor"/><circle cx="11" cy="5" r="1.5" fill="currentColor"/></svg>',
+  trendline: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><line x1="2.5" y1="13.5" x2="13.5" y2="2.5"/><circle cx="2.5" cy="13.5" r="1.5" fill="currentColor"/><circle cx="13.5" cy="2.5" r="1.5" fill="currentColor"/></svg>',
+  ray: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><line x1="2.5" y1="13.5" x2="14.5" y2="1.5"/><circle cx="2.5" cy="13.5" r="1.5" fill="currentColor"/><polyline points="10.5,1.5 14.5,1.5 14.5,5.5"/></svg>',
+  hline: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><line x1="1" y1="8" x2="15" y2="8"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/></svg>',
+  hray: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><line x1="4" y1="8" x2="15" y2="8"/><circle cx="4" cy="8" r="1.5" fill="currentColor"/><polyline points="11,5 15,8 11,11"/></svg>',
+  vline: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><line x1="8" y1="1" x2="8" y2="15"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/></svg>',
+  crossline: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><line x1="8" y1="1" x2="8" y2="15"/><line x1="1" y1="8" x2="15" y2="8"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/></svg>',
+  fibretracement: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><line x1="1.5" y1="3" x2="14.5" y2="3"/><line x1="1.5" y1="7" x2="14.5" y2="7"/><line x1="1.5" y1="10" x2="14.5" y2="10"/><line x1="1.5" y1="13" x2="14.5" y2="13"/><line x1="2" y1="13" x2="14" y2="3" stroke-dasharray="2 2"/></svg>',
+  box: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2.5" y="4" width="11" height="8" rx="1"/></svg>',
+  freehand: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M12 2.5a2 2 0 0 1 2 2c0 1.5-2.5 3.5-4 4.5L7 6l2.5-3.5L12 2.5z"/><path d="M7 6 3.5 9.5a2.5 2.5 0 0 0-.5 2.5L2 14l2-.5a2.5 2.5 0 0 0 2.5-.5L10 9.5"/></svg>',
+  text: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><polyline points="2.5,4 8,4 13.5,4"/><line x1="8" y1="4" x2="8" y2="13.5"/><line x1="5.5" y1="13.5" x2="10.5" y2="13.5"/></svg>',
+  arrow: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><line x1="2.5" y1="13.5" x2="13.5" y2="2.5"/><polyline points="7.5,2.5 13.5,2.5 13.5,8.5"/></svg>',
+  parallelchannel: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><line x1="2" y1="10" x2="14" y2="4"/><line x1="2" y1="14" x2="14" y2="8"/><line x1="2" y1="12" x2="14" y2="6" stroke-dasharray="2 2"/></svg>',
+  extendedline: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><line x1="0.5" y1="14.5" x2="15.5" y2="1.5"/><circle cx="5" cy="10" r="1.5" fill="currentColor"/><circle cx="11" cy="5" r="1.5" fill="currentColor"/></svg>',
 };
 
-const DEFAULT_FAVORITES = ['trend-line', 'horizontal-line', 'ray', 'rectangle', 'fib-retracement'];
+const TOOL_LABELS: Record<string, string> = {
+  trendline: 'Trend Line',
+  ray: 'Ray',
+  hline: 'Horizontal Line',
+  hray: 'Horizontal Ray',
+  vline: 'Vertical Line',
+  crossline: 'Cross Line',
+  fibretracement: 'Fib Retracement',
+  box: 'Rectangle',
+  freehand: 'Brush',
+  text: 'Text',
+  arrow: 'Arrow',
+  parallelchannel: 'Parallel Channel',
+  extendedline: 'Extended Line',
+};
+
+const DEFAULT_FAVORITES = ['trendline', 'hline', 'ray', 'box', 'fibretracement'];
 
 export class FavoritesBarController {
   private static instance: FavoritesBarController | null = null;
@@ -37,13 +53,14 @@ export class FavoritesBarController {
   private isOpen: boolean = false;
   private armedTool: string | null = null;
   private wsUnsubs: Array<() => void> = [];
+  private cellUnsubs = new Map<string, Array<() => void>>();
 
   constructor(workspace: VelaWorkspace) {
+    this.workspace = workspace;
     if (FavoritesBarController.instance) {
       FavoritesBarController.instance.updateWorkspace(workspace);
       return FavoritesBarController.instance;
     }
-    this.workspace = workspace;
     this.isOpen = readStringStorage(STORAGE_FAV_OPEN, 'false') === 'true';
     FavoritesBarController.instance = this;
   }
@@ -51,6 +68,84 @@ export class FavoritesBarController {
   public updateWorkspace(ws: VelaWorkspace): void {
     this.workspace = ws;
     this.bindWorkspaceListeners();
+    this.syncArmedTool();
+    if (this.isOpen) this.render();
+    this.updateSidebarStar();
+  }
+
+  private clearCellListeners(): void {
+    for (const unsubs of this.cellUnsubs.values()) {
+      for (const off of unsubs) {
+        try { off(); } catch {}
+      }
+    }
+    this.cellUnsubs.clear();
+  }
+
+  private bindCellListeners(cell: any): void {
+    if (!cell?.id || !cell.chart?.on) return;
+    const prev = this.cellUnsubs.get(cell.id);
+    if (prev) {
+      for (const off of prev) {
+        try { off(); } catch {}
+      }
+    }
+    const unsubs: Array<() => void> = [];
+    const safeOn = (event: string, cb: (payload?: any) => void) => {
+      try {
+        const off = cell.chart.on(event, cb);
+        if (typeof off === 'function') unsubs.push(off);
+      } catch {
+        /* ignore */
+      }
+    };
+    safeOn('drawing:favorites', () => {
+      if (this.isOpen) this.render();
+    });
+    safeOn('drawing:tool', ({ type }: { type?: string | null } = {}) => {
+      const ws = this.workspace as any;
+      if (ws.active?.id === cell.id) {
+        this.armedTool = type ?? null;
+        if (this.isOpen) this.render();
+      }
+    });
+    safeOn('theme:changed', () => {
+      this.updateSidebarStar();
+    });
+    this.cellUnsubs.set(cell.id, unsubs);
+  }
+
+  private syncAllCellListeners(): void {
+    const ws = this.workspace as any;
+    const liveIds = new Set<string>();
+    const cells: any[] = typeof ws.cells === 'function' ? ws.cells() : [];
+    for (const cell of cells) {
+      if (!cell?.id) continue;
+      liveIds.add(cell.id);
+      if (!this.cellUnsubs.has(cell.id)) {
+        this.bindCellListeners(cell);
+      }
+    }
+    for (const [id, unsubs] of this.cellUnsubs.entries()) {
+      if (!liveIds.has(id)) {
+        for (const off of unsubs) {
+          try { off(); } catch {}
+        }
+        this.cellUnsubs.delete(id);
+      }
+    }
+  }
+
+  private syncArmedTool(): void {
+    const ws = this.workspace as any;
+    try {
+      const activeChart = ws.active?.chart;
+      if (typeof activeChart?.drawings?.getTool === 'function') {
+        this.armedTool = activeChart.drawings.getTool() ?? null;
+      }
+    } catch {
+      /* ignore */
+    }
   }
 
   private bindWorkspaceListeners(): void {
@@ -58,16 +153,41 @@ export class FavoritesBarController {
       try { off(); } catch {}
     });
     this.wsUnsubs = [];
+    this.clearCellListeners();
 
     const ws = this.workspace as any;
-    try {
-      const off1 = ws.on?.('drawings:favorites', () => this.render());
-      const off2 = ws.on?.('drawing:favorites', () => this.render());
-      if (typeof off1 === 'function') this.wsUnsubs.push(off1);
-      if (typeof off2 === 'function') this.wsUnsubs.push(off2);
-    } catch {
-      /* ignore */
-    }
+    const safeWsOn = (event: string, cb: (payload?: any) => void) => {
+      try {
+        const off = ws.on?.(event, cb);
+        if (typeof off === 'function') this.wsUnsubs.push(off);
+      } catch {
+        /* ignore */
+      }
+    };
+
+    safeWsOn('cell:active', () => {
+      this.syncAllCellListeners();
+      this.syncArmedTool();
+      if (this.isOpen) this.render();
+    });
+    safeWsOn('cell:created', ({ id }: { id?: string } = {}) => {
+      const cell = id ? ws.cell?.(id) : null;
+      if (cell) this.bindCellListeners(cell);
+      else this.syncAllCellListeners();
+    });
+    safeWsOn('cell:destroyed', () => {
+      this.syncAllCellListeners();
+      this.syncArmedTool();
+      if (this.isOpen) this.render();
+    });
+    safeWsOn('layout:changed', () => {
+      this.syncAllCellListeners();
+      this.syncArmedTool();
+      if (this.isOpen) this.render();
+      this.updateSidebarStar();
+    });
+
+    this.syncAllCellListeners();
   }
 
   init(): void {
@@ -79,6 +199,7 @@ export class FavoritesBarController {
     window.addEventListener('vela:toggle-favorites-bar', handler);
 
     this.bindWorkspaceListeners();
+    this.syncArmedTool();
 
     if (this.isOpen) {
       this.show();
@@ -91,12 +212,16 @@ export class FavoritesBarController {
       try { off(); } catch {}
     });
     this.wsUnsubs = [];
+    this.clearCellListeners();
     if ((window as any).__velaFavToggleHandler) {
       window.removeEventListener('vela:toggle-favorites-bar', (window as any).__velaFavToggleHandler);
       delete (window as any).__velaFavToggleHandler;
     }
     this.barEl?.remove();
     this.barEl = null;
+    if (FavoritesBarController.instance === this) {
+      FavoritesBarController.instance = null;
+    }
   }
 
   toggle(): void {
@@ -110,6 +235,8 @@ export class FavoritesBarController {
   show(): void {
     this.isOpen = true;
     writeStringStorage(STORAGE_FAV_OPEN, 'true');
+    this.syncAllCellListeners();
+    this.syncArmedTool();
     this.ensureBar();
     this.render();
     if (this.barEl) this.barEl.style.display = 'flex';
@@ -326,22 +453,32 @@ export class FavoritesBarController {
 
   private armTool(type: string): void {
     const ws = this.workspace as any;
-    const isAlreadyArmed = this.armedTool === type;
-    this.armedTool = isAlreadyArmed ? null : type;
+    const activeChart = ws.active?.chart;
+    const currentTool = typeof activeChart?.drawings?.getTool === 'function'
+      ? (activeChart.drawings.getTool() ?? null)
+      : this.armedTool;
+    const nextTool = currentTool === type ? null : type;
 
     try {
-      const activeChart = ws.active?.chart;
-      if (activeChart?.drawings?.arm) {
-        activeChart.drawings.arm(this.armedTool);
+      if (typeof activeChart?.drawings?.setTool === 'function') {
+        activeChart.drawings.setTool(nextTool);
+        this.armedTool = typeof activeChart.drawings.getTool === 'function'
+          ? (activeChart.drawings.getTool() ?? null)
+          : nextTool;
+      }
+      if (typeof activeChart?.renderer?.focus === 'function') {
+        activeChart.renderer.focus();
       }
     } catch (err) {
       console.warn('[vela] arm drawing tool error', err);
+      this.syncArmedTool();
     }
     this.render();
   }
 }
 
 function formatToolTitle(type: string): string {
+  if (TOOL_LABELS[type]) return TOOL_LABELS[type];
   return type
     .split('-')
     .map((s) => s.charAt(0).toUpperCase() + s.slice(1))

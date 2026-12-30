@@ -57,6 +57,7 @@ export class TickAggregator {
   private listeners = new Map<string, Set<(bar: TickBar, isComplete: boolean) => void>>();
   private activeCounts = new Set<number>([100, 250, 500, 1000, 2000]);
   private listenerAbort: AbortController | null = null;
+  private lastTickSig = '';
   private readonly MAX_KEYS = 200;
 
   public static getInstance(): TickAggregator {
@@ -74,24 +75,28 @@ export class TickAggregator {
     if (typeof window === 'undefined') return;
     this.listenerAbort = new AbortController();
 
-    window.addEventListener(
-      'vela:price-tick',
-      ((e: CustomEvent) => {
-        const detail = e.detail;
-        if (!detail) return;
-        const { symbol, price, volume, time } = detail;
-        if (!Number.isFinite(price) || price <= 0) return;
+    const onTick = ((e: CustomEvent) => {
+      const detail = e.detail;
+      if (!detail) return;
+      const { symbol, price, volume, time } = detail;
+      if (!Number.isFinite(price) || price <= 0) return;
 
-        const sym = normalizeSymbol(symbol) || 'DEFAULT';
-        const tradeTime = Number(time || Date.now());
-        // Preserve fractional crypto volumes instead of forcing >= 1
-        const parsedVol = Number(volume);
-        const tradeVol = Number.isFinite(parsedVol) && parsedVol > 0 ? parsedVol : 0;
+      const sym = normalizeSymbol(symbol) || 'DEFAULT';
+      const tradeTime = Number(time || Date.now());
+      // Preserve fractional crypto volumes instead of forcing >= 1
+      const parsedVol = Number(volume);
+      const tradeVol = Number.isFinite(parsedVol) && parsedVol > 0 ? parsedVol : 0;
 
-        this.processTrade(sym, price, tradeVol, tradeTime);
-      }) as EventListener,
-      { signal: this.listenerAbort.signal },
-    );
+      // Deduplicate providers (e.g. cTrader) that dispatch both vela:price-tick and omni:price-tick
+      const sig = `${sym}:${detail.time ?? ''}:${price}:${tradeVol}`;
+      if (detail.time != null && sig === this.lastTickSig) return;
+      this.lastTickSig = sig;
+
+      this.processTrade(sym, price, tradeVol, tradeTime);
+    }) as EventListener;
+
+    window.addEventListener('vela:price-tick', onTick, { signal: this.listenerAbort.signal });
+    window.addEventListener('omni:price-tick', onTick, { signal: this.listenerAbort.signal });
   }
 
   public processTrade(symbol: string, price: number, volume: number, time: number): void {

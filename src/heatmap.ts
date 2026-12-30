@@ -87,8 +87,9 @@ const HEATMAP_ICON_SVG = `<svg viewBox="0 0 16 16" fill="none" stroke="currentCo
 export class HeatmapDataManager {
   private static instance: HeatmapDataManager | null = null;
   private slicesByTime = new Map<number, DepthSlice>();
-  private lastCacheKey = '';
+  private historicalCache = new Map<string, Map<number, DepthSlice>>();
   private maxSlices = 600;
+  private maxHistoricalCaches = 12;
   private lastSliceTime = 0;
   private listenerAbort: AbortController | null = null;
 
@@ -107,23 +108,22 @@ export class HeatmapDataManager {
     if (typeof window === 'undefined') return;
     this.listenerAbort = new AbortController();
 
-    window.addEventListener(
-      'vela:price-tick',
-      ((e: CustomEvent) => {
-        const detail = e.detail;
-        if (!detail) return;
-        const { price, time } = detail;
-        if (!price || !Number.isFinite(price)) return;
+    const onTick = ((e: CustomEvent) => {
+      const detail = e.detail;
+      if (!detail) return;
+      const { price, time } = detail;
+      if (!price || !Number.isFinite(price)) return;
 
-        const now = Number(time || Date.now());
-        const settings = getHeatmapSettings();
-        if (now - this.lastSliceTime >= settings.sampleResolutionMs) {
-          this.recordDepthSnapshot(now, price);
-          this.lastSliceTime = now;
-        }
-      }) as EventListener,
-      { signal: this.listenerAbort.signal },
-    );
+      const now = Number(time || Date.now());
+      const settings = getHeatmapSettings();
+      if (now - this.lastSliceTime >= settings.sampleResolutionMs) {
+        this.recordDepthSnapshot(now, price);
+        this.lastSliceTime = now;
+      }
+    }) as EventListener;
+
+    window.addEventListener('vela:price-tick', onTick, { signal: this.listenerAbort.signal });
+    window.addEventListener('omni:price-tick', onTick, { signal: this.listenerAbort.signal });
   }
 
   public recordDepthSnapshot(time: number, centerPrice: number): void {
@@ -164,12 +164,12 @@ export class HeatmapDataManager {
     const first = bars[0];
     const last = bars[bars.length - 1];
     const key = `${cacheTag}:${bars.length}:${first?.time ?? 0}:${first?.close ?? 0}:${last?.time ?? 0}`;
-    if (key === this.lastCacheKey && this.slicesByTime.size > 0) {
-      return this.slicesByTime;
+    const existing = this.historicalCache.get(key);
+    if (existing) {
+      return existing;
     }
-    this.lastCacheKey = key;
-    this.slicesByTime.clear();
 
+    const slices = new Map<number, DepthSlice>();
     for (let b = 0; b < bars.length; b++) {
       const bar = bars[b];
       if (!bar) continue;
@@ -198,7 +198,7 @@ export class HeatmapDataManager {
         if (bidVol > maxVol) maxVol = bidVol;
       }
 
-      this.slicesByTime.set(bar.time, {
+      slices.set(bar.time, {
         time: bar.time,
         bids,
         asks,
@@ -206,13 +206,19 @@ export class HeatmapDataManager {
       });
     }
 
-    return this.slicesByTime;
+    if (this.historicalCache.size >= this.maxHistoricalCaches) {
+      const oldest = this.historicalCache.keys().next().value;
+      if (oldest !== undefined) this.historicalCache.delete(oldest);
+    }
+    this.historicalCache.set(key, slices);
+    return slices;
   }
 
   public destroy(): void {
     this.listenerAbort?.abort();
     this.listenerAbort = null;
     this.slicesByTime.clear();
+    this.historicalCache.clear();
   }
 }
 

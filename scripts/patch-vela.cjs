@@ -346,7 +346,7 @@ for (const file of files) {
             e.stopPropagation();
             tplMenu.style.display = "none";
             if (window.__openSaveChartTemplateModal) {
-              window.__openSaveChartTemplateModal(this.config, () => renderTplMenu());
+              window.__openSaveChartTemplateModal(this.config, () => renderTplMenu(), window.__omniGetActiveMarket?.());
             } else {
               const name = prompt("Enter a name for this chart template (e.g. Clean View):");
               if (name && name.trim()) {
@@ -403,6 +403,7 @@ for (const file of files) {
                 if (tpl.config) {
                   this.emit?.(tpl.config);
                   this.refresh?.(tpl.config);
+                  window.__omniApplyTemplateMarket?.(tpl);
                   if (typeof window !== "undefined" && typeof window.__omniAutoSave === "function") {
                     window.__omniAutoSave();
                   }
@@ -456,6 +457,7 @@ for (const file of files) {
           if (this._initialConfig) {
             this.emit?.(this._initialConfig);
           }
+          this._initialConfig = null;
           this.close();
         };
         rightBox.appendChild(cancelBtn);
@@ -466,6 +468,7 @@ for (const file of files) {
         okBtn.className = "vela-sd-btn";
         okBtn.style.cssText = "background:var(--vela-accent, #22d3a5);color:#0f172a;font-weight:600;border:none;";
         okBtn.onclick = () => {
+          this._initialConfig = null;
           if (typeof window !== "undefined" && typeof window.__omniAutoSave === "function") {
             window.__omniAutoSave();
           }
@@ -477,6 +480,38 @@ for (const file of files) {
       }`);
     modified = true;
     matchedHunks.add('10-settings-footer');
+  }
+
+  // 10b. Upgrade previously patched SettingsDialog footer (reset _initialConfig + template market restore)
+  if (content.includes('__openSaveChartTemplateModal') && !content.includes('__omniApplyTemplateMarket')) {
+    const oldSaveCall = 'window.__openSaveChartTemplateModal(this.config, () => renderTplMenu());';
+    if (content.includes(oldSaveCall)) {
+      content = content.replace(oldSaveCall, 'window.__openSaveChartTemplateModal(this.config, () => renderTplMenu(), window.__omniGetActiveMarket?.());');
+      modified = true;
+    }
+    const oldApply = 'this.emit?.(tpl.config);\n                  this.refresh?.(tpl.config);';
+    if (content.includes(oldApply)) {
+      content = content.replace(oldApply, 'this.emit?.(tpl.config);\n                  this.refresh?.(tpl.config);\n                  window.__omniApplyTemplateMarket?.(tpl);');
+      modified = true;
+    }
+  }
+  if (content.includes('this._initialConfig = JSON.parse') && !content.includes('this._initialConfig = null;')) {
+    const oldCancel = 'this.emit?.(this._initialConfig);\n          }\n          this.close();';
+    if (content.includes(oldCancel)) {
+      content = content.replace(oldCancel, 'this.emit?.(this._initialConfig);\n          }\n          this._initialConfig = null;\n          this.close();');
+      modified = true;
+    }
+    const oldOk = 'okBtn.onclick = () => {\n          if (typeof window !== "undefined" && typeof window.__omniAutoSave === "function") {\n            window.__omniAutoSave();\n          }\n          this.close();\n        };';
+    if (content.includes(oldOk)) {
+      content = content.replace(oldOk, 'okBtn.onclick = () => {\n          this._initialConfig = null;\n          if (typeof window !== "undefined" && typeof window.__omniAutoSave === "function") {\n            window.__omniAutoSave();\n          }\n          this.close();\n        };');
+      modified = true;
+    }
+  }
+  const oldTplListener = `        tplBtn.onclick = (e) => {\n          e.stopPropagation();\n          const open = tplMenu.style.display === "block";\n          document.querySelectorAll(".vela-sd-tpl-menu").forEach((m) => m.style.display = "none");\n          if (!open) {\n            renderTplMenu();\n            tplMenu.style.display = "block";\n          }\n        };\n\n        document.addEventListener("click", () => {\n          tplMenu.style.display = "none";\n        });`;
+  const newTplListener = `        let closeTplOutside = null;\n        const hideTplMenu = () => {\n          tplMenu.style.display = "none";\n          if (closeTplOutside) {\n            document.removeEventListener("click", closeTplOutside);\n            closeTplOutside = null;\n          }\n        };\n\n        tplBtn.onclick = (e) => {\n          e.stopPropagation();\n          const open = tplMenu.style.display === "block";\n          document.querySelectorAll(".vela-sd-tpl-menu").forEach((m) => m.style.display = "none");\n          if (open) {\n            hideTplMenu();\n          } else {\n            renderTplMenu();\n            tplMenu.style.display = "block";\n            closeTplOutside = (ev) => {\n              if (!tplMenu.isConnected || (!tplMenu.contains(ev.target) && ev.target !== tplBtn)) {\n                hideTplMenu();\n              }\n            };\n            document.addEventListener("click", closeTplOutside);\n          }\n        };`;
+  if (content.includes(oldTplListener)) {
+    content = content.replaceAll(oldTplListener, newTplListener);
+    modified = true;
   }
 
   // 11. Indicator Settings Dialog Footer: Template ▾ dropdown + Save as... presets (Item 1)
@@ -719,9 +754,15 @@ for (const file of files) {
   }
 
   const targetRemoveFromChart = `  removeFromChart(index) {\n    const natives = this.nativeHandles();\n    if (index < natives.length) this.removeNative(natives[index]);\n    else this.removeInstance(index - natives.length);\n  }`;
-  const replRemoveFromChart = `  removeFromChart(index) {\n    const rows = this.onChartRows();\n    const item = rows[index];\n    if (!item) return;\n    if (item.instance) {\n      this.dropInstance(item.instance);\n    } else if (item.nativeType) {\n      const h = this.nativeHandles().find(nh => nh.nativeType === item.nativeType);\n      if (h) this.removeNative(h);\n    } else if (item.handleId && this.inner) {\n      const h = this.inner.indicators().find(ih => ih.id === item.handleId);\n      if (h) h.remove();\n    }\n    this.deps.onIndicatorsChanged(this.id);\n    this.deps.onStateDirty();\n  }`;
+  const replRemoveFromChart = `  removeFromChart(index) {\n    const rows = this.onChartRows();\n    const item = rows[index];\n    if (!item) return;\n    if (item.instance) {\n      this.dropInstance(item.instance);\n    } else if (item.nativeType) {\n      const h = (item.handleId && this.nativeHandles().find(nh => nh.id === item.handleId)) || this.nativeHandles().find(nh => nh.nativeType === item.nativeType);\n      if (h) this.removeNative(h);\n    } else if (item.handleId && this.inner) {\n      const h = this.inner.indicators().find(ih => ih.id === item.handleId);\n      if (h) h.remove();\n    }\n    this.deps.onIndicatorsChanged(this.id);\n    this.deps.onStateDirty();\n  }`;
   if (content.includes(targetRemoveFromChart) && !content.includes('item.instance')) {
     content = content.replace(targetRemoveFromChart, replRemoveFromChart);
+    modified = true;
+  } else if (content.includes('const h = this.nativeHandles().find(nh => nh.nativeType === item.nativeType);')) {
+    content = content.replace(
+      'const h = this.nativeHandles().find(nh => nh.nativeType === item.nativeType);',
+      'const h = (item.handleId && this.nativeHandles().find(nh => nh.id === item.handleId)) || this.nativeHandles().find(nh => nh.nativeType === item.nativeType);'
+    );
     modified = true;
   }
 
@@ -853,15 +894,11 @@ for (const file of files) {
     modified = true;
   }
 
-  // 15. Auto-Save All Indicators (preserving Pine Script sources across restarts & deduplicating)
+  // 15. Auto-Save All Indicators (preserving Pine Script sources across restarts & duplicate instances by handle ID)
   const replInstanceEntries = `        instanceEntries: (() => {
           const entries = [];
-          const seenNames = new Set();
           const seenIds = new Set();
           for (const it of this.instances) {
-            const name = it.entry?.name;
-            if (name && seenNames.has(name)) continue;
-            if (name) seenNames.add(name);
             if (it.handle) seenIds.add(it.handle.id);
             const d = it.handle ? instanceDeltas(it.handle) : it.values;
             const hidden = it.handle ? !it.handle.visible : false;
@@ -876,9 +913,8 @@ for (const file of files) {
           if (this.inner) {
             for (const h of this.inner.indicators()) {
               const name = h.title || "Custom Indicator";
-              if (!seenIds.has(h.id) && !seenNames.has(name) && h.nativeType === void 0) {
+              if (!seenIds.has(h.id) && h.nativeType === void 0) {
                 seenIds.add(h.id);
-                seenNames.add(name);
                 const d = instanceDeltas(h);
                 const hidden = !h.visible;
                 entries.push({
@@ -893,9 +929,9 @@ for (const file of files) {
           }
           return entries;
         })(),`;
-  const targetInstanceEntriesRegex = /instanceEntries:\s*(?:this\.instances\.filter\([\s\S]*?\n\s*\),|\(\(\)\s*=>\s*\{[\s\S]*?return entries;\s*\}\)\(\),)/;
-  if (content.match(targetInstanceEntriesRegex) && !content.includes('seenNames = new Set()')) {
-    content = content.replace(targetInstanceEntriesRegex, replInstanceEntries.trim());
+  const targetInstanceEntriesRegex = /instanceEntries:\s*(?:this\.instances\.filter\([\s\S]*?\}\),\s*|\(\(\)\s*=>\s*\{[\s\S]*?return entries;\s*\}\)\(\),)/;
+  if (content.match(targetInstanceEntriesRegex) && !content.includes('if (!seenIds.has(h.id) && h.nativeType === void 0)')) {
+    content = content.replace(targetInstanceEntriesRegex, replInstanceEntries.trim() + '\n        ');
     modified = true;
   }
 

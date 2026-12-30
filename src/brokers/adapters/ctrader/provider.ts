@@ -124,6 +124,7 @@ export class CtProvider implements DataProvider {
   private spotRefs = new Map<number, number>();
   private latestBars = new Map<string, OHLCV>();
   private offEvent: (() => void) | null = null;
+  private offReconnect: (() => void) | null = null;
 
   constructor(
     private readonly client: CtClient,
@@ -133,6 +134,27 @@ export class CtProvider implements DataProvider {
     this.offEvent = client.onEvent((message) => {
       if (message.payloadType === 2131) this.onSpotEvent(message.payload ?? {});
     });
+    this.offReconnect = client.onReconnect?.(() => {
+      void this.resubscribeAll();
+    }) ?? null;
+  }
+
+  private async resubscribeAll(): Promise<void> {
+    const spotIds = [...this.spotRefs.keys()];
+    for (const symbolId of spotIds) {
+      try {
+        await this.client.subscribeSpots(this.accountId, symbolId);
+      } catch (err) {
+        console.warn('[ctrader] Failed to resubscribe spots after reconnect:', err);
+      }
+    }
+    for (const sub of this.live.values()) {
+      try {
+        await this.client.subscribeTrendbar(this.accountId, sub.symbolId, sub.basePeriod);
+      } catch (err) {
+        console.warn('[ctrader] Failed to resubscribe trendbar after reconnect:', err);
+      }
+    }
   }
 
   async getBars(ticker: string, timeframe: string, range: BarRange): Promise<OHLCV[]> {
@@ -367,6 +389,8 @@ export class CtProvider implements DataProvider {
   destroy(): void {
     this.offEvent?.();
     this.offEvent = null;
+    this.offReconnect?.();
+    this.offReconnect = null;
     for (const live of this.live.values()) {
       void this.client
         .unsubscribeTrendbar(this.accountId, live.symbolId, live.basePeriod)

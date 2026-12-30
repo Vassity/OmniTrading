@@ -815,22 +815,7 @@
         color: #0f172a;
       }
 
-      /* ---- Toast Notification ---- */
-      .vela-alert-toast {
-        position: fixed;
-        bottom: 44px;
-        right: 20px;
-        z-index: 10000;
-        background: var(--omni-bg-elev, #16181d);
-        border: 1px solid var(--omni-border-strong, rgba(255, 255, 255, 0.18));
-        box-shadow: var(--omni-shadow-menu, 0 12px 32px rgba(0, 0, 0, 0.5));
-        color: var(--omni-fg-bright, #f4f5f7);
-        padding: 9px 14px;
-        border-radius: 6px;
-        font-size: 12px;
-        font-weight: 500;
-        animation: toast-in 0.16s ease-out;
-      }
+      /* ---- Toast Animation ---- */
       @keyframes toast-in {
         from { transform: translateY(10px); opacity: 0; }
         to { transform: translateY(0); opacity: 1; }
@@ -970,49 +955,6 @@
       }
       .omni-pill-btn:hover { color: #ffffff; background: #2a2e39; }
       .omni-pill-del:hover { color: #ef4444; }
-
-      /* ---- Quick Timeframe Switcher ---- */
-      .omni-quick-tf-modal {
-        position: fixed;
-        top: 20%;
-        left: 50%;
-        transform: translateX(-50%);
-        z-index: 10002;
-        background: #1e222d;
-        border: 1px solid #2a2e39;
-        border-radius: 8px;
-        box-shadow: 0 16px 40px rgba(0, 0, 0, 0.8);
-        padding: 18px 24px;
-        width: 320px;
-        color: #d1d4dc;
-        font-family: inherit;
-        animation: toast-in 0.15s ease-out;
-      }
-      .omni-quick-tf-title {
-        font-size: 12px;
-        font-weight: 700;
-        text-transform: uppercase;
-        letter-spacing: 0.05em;
-        color: #787b86;
-        margin-bottom: 10px;
-      }
-      .omni-quick-tf-input {
-        width: 100%;
-        background: #131722;
-        border: 1px solid #2962ff;
-        color: #ffffff;
-        font-size: 22px;
-        font-weight: 700;
-        padding: 8px 12px;
-        border-radius: 6px;
-        outline: none;
-        box-sizing: border-box;
-      }
-      .omni-quick-tf-hint {
-        font-size: 11px;
-        color: #787b86;
-        margin-top: 8px;
-      }
 
       /* ---- Statusline Symbol & Timeframe Clean Styling ---- */
       .vela-statusline .vela-sl-avatar,
@@ -1251,46 +1193,6 @@
       .omni-qt-toggle-panel:hover {
         color: var(--omni-fg-bright, #f4f5f7);
         background: var(--omni-bg-hover, rgba(255, 255, 255, 0.08));
-      }
-      .omni-qt-panel {
-        background: var(--omni-bg-surface, #111216);
-        border-top: 1px solid var(--omni-border-subtle, rgba(255, 255, 255, 0.07));
-        padding: 8px;
-      }
-      .omni-qt-row {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        margin-bottom: 5px;
-        gap: 8px;
-      }
-      .omni-qt-row:last-child {
-        margin-bottom: 0;
-      }
-      .omni-qt-check {
-        display: flex;
-        align-items: center;
-        gap: 5px;
-        font-size: 11px;
-        color: var(--omni-fg-muted, #868a96);
-        cursor: pointer;
-      }
-      .omni-qt-input-num {
-        width: 46px;
-        background: var(--omni-bg-input, rgba(255, 255, 255, 0.04));
-        border: 1px solid var(--omni-border, rgba(255, 255, 255, 0.1));
-        border-radius: 4px;
-        color: var(--omni-fg-bright, #f4f5f7);
-        font-family: var(--omni-mono, ui-monospace, monospace);
-        font-size: 10.5px;
-        padding: 2px 5px;
-        text-align: right;
-        outline: none;
-      }
-      .omni-qt-instant-row {
-        border-top: 1px solid rgba(255, 255, 255, 0.06);
-        padding-top: 5px;
-        margin-top: 4px;
       }
 
       /* ---- TradingView Quick Timeframe Switcher ---- */

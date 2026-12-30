@@ -23,7 +23,7 @@ import type {
   BrokerEnvironment,
 } from '../../types';
 import { UniversalMarketDataProvider, CATALOG_SYMBOLS, type MarketSymbolSpec } from './universalProvider';
-import { normalizeSymbol, symbolsMatch, inferLotSize, isForexPair, quoteToUsdFactor, roundVolumeToStep } from '../../../utils/symbol';
+import { normalizeSymbol, symbolsMatch, inferLotSize, isForexPair, quoteToUsdFactor, roundVolumeToStep, estimateSpread } from '../../../utils/symbol';
 import { readJsonStorage, writeJsonStorage, isPlainObject } from '../../../utils/storage';
 
 const STORAGE_KEY = 'omni-paper-trading-accounts-v2';
@@ -94,8 +94,8 @@ export class PaperTradingAdapter implements BrokerAdapter {
 
   public readonly capabilities: BrokerCapabilities = {
     supportsMarketOrders: true,
-    supportsLimitOrders: true,
-    supportsStopOrders: true,
+    supportsLimitOrders: false,
+    supportsStopOrders: false,
     supportsStopLoss: true,
     supportsTakeProfit: true,
     supportsPartialClose: true,
@@ -199,7 +199,7 @@ export class PaperTradingAdapter implements BrokerAdapter {
             foundPrice = this.dataProvider.getLastPrice(normalizeSymbol(pos.symbol));
           }
           if (foundPrice && foundPrice > 0) {
-            const spread = foundPrice * 0.00015;
+            const spread = estimateSpread(pos.symbol, foundPrice);
             this.updateLivePrice(pos.symbol, foundPrice - spread / 2, foundPrice + spread / 2);
           }
         }
@@ -484,7 +484,7 @@ export class PaperTradingAdapter implements BrokerAdapter {
     }
 
     if (!quote || quote.bid <= 0) {
-      const spread = fillPrice * 0.00015;
+      const spread = estimateSpread(cleanSym, fillPrice);
       quote = {
         bid: Number((fillPrice - spread / 2).toFixed(spec.digits)),
         ask: Number((fillPrice + spread / 2).toFixed(spec.digits)),
@@ -588,6 +588,9 @@ export class PaperTradingAdapter implements BrokerAdapter {
         throw new Error('Close volume must be greater than 0.');
       }
       const isPartial = requested < pos.volume - 1e-12;
+      if (isPartial && requested < spec.stepVolume - 1e-12) {
+        throw new Error(`Partial close volume (${requested}) is below minimum step (${spec.stepVolume}) for ${cleanSym}.`);
+      }
       const closeVol = isPartial
         ? roundVolumeToStep(requested, spec.stepVolume, spec.stepVolume, pos.volume)
         : pos.volume;
@@ -661,7 +664,7 @@ export class PaperTradingAdapter implements BrokerAdapter {
                 p = Number((cell as any)._lastCrossPrice);
               }
               if (Number.isFinite(p) && p > 0) {
-                const spread = p * 0.00015;
+                const spread = estimateSpread(cleanSym, p);
                 q = { bid: p - spread / 2, ask: p + spread / 2, time: Date.now() };
                 this.currentQuotes.set(cleanSym, q);
                 break;
@@ -672,7 +675,7 @@ export class PaperTradingAdapter implements BrokerAdapter {
         if (!q || q.bid <= 0) {
           const lastP = this.dataProvider.getLastPrice(cleanSym);
           if (lastP && lastP > 0) {
-            const spread = lastP * 0.00015;
+            const spread = estimateSpread(cleanSym, lastP);
             q = { bid: lastP - spread / 2, ask: lastP + spread / 2, time: Date.now() };
             this.currentQuotes.set(cleanSym, q);
           }

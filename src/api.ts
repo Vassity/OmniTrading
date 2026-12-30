@@ -125,6 +125,23 @@ export function toggleKillSwitch(active: boolean): Promise<{ ok: boolean; killSw
   );
 }
 
+export function validateOrder(payload: {
+  symbol: string;
+  side: string;
+  volume: number;
+  environment: string;
+  accountHandle?: string;
+}): Promise<{ ok: boolean; validated: boolean }> {
+  return request(
+    '/api/trade/validate-order',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    true,
+  );
+}
+
 export function enableLiveAccountTrading(handle: string): Promise<{ ok: boolean }> {
   return request(
     '/api/trade/account/enable-trading',

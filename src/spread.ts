@@ -10,7 +10,7 @@
 
 import type { VelaWorkspace } from '@luxalgo/vela/workspace';
 import { symbolsMatch, inferPipSize, inferPriceDigits } from './utils/symbol';
-import { resolveChartRenderer } from './utils/velaRenderer';
+import { resolveChartRenderer, subscribeRendererFrame } from './utils/velaRenderer';
 
 interface PriceTickDetail {
   symbolId?: number;
@@ -194,7 +194,9 @@ export class SpreadVisualizer {
       /* ignore */
     }
 
-    this.unhookRenderer = this.hookRenderer(cell);
+    this.unhookRenderer = subscribeRendererFrame(resolveChartRenderer(cell), () => {
+      if (this.enabled) this.render();
+    });
     this.ensureOverlay();
     if (cell.symbol) {
       void this.fetchInitialQuote(cell.symbol);
@@ -202,36 +204,6 @@ export class SpreadVisualizer {
     if (this.enabled) {
       this.render();
     }
-  }
-
-  private hookRenderer(cell: any): (() => void) | null {
-    const renderer = resolveChartRenderer(cell);
-    if (!renderer || (renderer as any)._omniSpreadHooked) return null;
-    (renderer as any)._omniSpreadHooked = true;
-
-    const origRenderFrame = renderer.renderFrame;
-    if (typeof origRenderFrame === 'function') {
-      renderer.renderFrame = (...args: any[]) => {
-        const out = origRenderFrame.apply(renderer, args);
-        if (this.enabled) this.render();
-        return out;
-      };
-    }
-
-    const origAnimTick = renderer.animTick;
-    if (typeof origAnimTick === 'function') {
-      renderer.animTick = (...args: any[]) => {
-        const out = origAnimTick.apply(renderer, args);
-        if (this.enabled) this.render();
-        return out;
-      };
-    }
-
-    return () => {
-      if (typeof origRenderFrame === 'function') renderer.renderFrame = origRenderFrame;
-      if (typeof origAnimTick === 'function') renderer.animTick = origAnimTick;
-      delete (renderer as any)._omniSpreadHooked;
-    };
   }
 
   private async fetchInitialQuote(symbol: string): Promise<void> {
@@ -576,9 +548,6 @@ export class SpreadVisualizer {
     }
 
     const w = res.chartWidth;
-    const spreadVal = Math.max(0, ask - bid);
-    const pipSize = inferPipSize(this.lastTick.symbol, bid);
-    const spreadPips = (spreadVal / pipSize).toFixed(1);
     const digits = inferPriceDigits(this.lastTick.symbol, bid);
 
     const sig = `${w}|${yBid.toFixed(1)}|${yAsk.toFixed(1)}|${digits}`;
@@ -621,10 +590,7 @@ export class SpreadVisualizer {
       this.bidLabel.style.display = 'block';
 
       if (this.spreadLabel) {
-        const midY = (yAsk + yBid) / 2;
         this.spreadLabel.style.display = 'none';
-        void midY;
-        void `Spread ${spreadPips} pips`;
       }
     }
   }

@@ -90,7 +90,7 @@ function calculateNextLots(current: number, delta: number, step: number, minVol:
 
 export class QuickTradeWidget {
   private prefs: QuickTradePrefs = loadPrefs();
-  private cellWidgets = new Map<string, { el: HTMLElement; cell: any; spec: SymbolSpec }>();
+  private cellWidgets = new Map<string, { el: HTMLElement; cell: any; spec: SymbolSpec; specEpoch: number }>();
   private currentCell: any = null;
   private lastQuotes = new Map<string, { bid: number; ask: number }>();
   private readonly MAX_QUOTES = 150;
@@ -187,6 +187,13 @@ export class QuickTradeWidget {
     }
 
     const cells = targetWs.cells();
+    const liveIds = new Set(cells.map((c: any) => c.id));
+    for (const [id, entry] of this.cellWidgets.entries()) {
+      if (!liveIds.has(id)) {
+        entry.el.remove();
+        this.cellWidgets.delete(id);
+      }
+    }
     const mode = this.prefs.qtDisplayMode || 'all';
     const activeCell = targetWs.active || this.currentCell || cells[0];
 
@@ -237,8 +244,10 @@ export class QuickTradeWidget {
     if (entry && entry.el && entry.el.parentElement === hostEl && entry.el.isConnected) {
       if (entry.cell.symbol !== cell.symbol) {
         entry.cell = cell;
+        const myEpoch = ++entry.specEpoch;
+        const expectedSym = cell.symbol;
         this.getSymbolSpecForCell(cell).then((spec) => {
-          if (entry) {
+          if (entry && entry.specEpoch === myEpoch && entry.cell.symbol === expectedSym && entry.el.isConnected) {
             entry.spec = spec;
             this.renderWidget(entry);
           }
@@ -256,8 +265,12 @@ export class QuickTradeWidget {
     el.dataset.cellId = cell.id;
 
     if (this.prefs.posX != null && this.prefs.posY != null) {
-      el.style.left = `${this.prefs.posX}px`;
-      el.style.top = `${this.prefs.posY}px`;
+      const hostW = hostEl.clientWidth || window.innerWidth;
+      const hostH = hostEl.clientHeight || window.innerHeight;
+      const clampedX = Math.max(4, Math.min(Math.max(4, hostW - 180), this.prefs.posX));
+      const clampedY = Math.max(4, Math.min(Math.max(4, hostH - 36), this.prefs.posY));
+      el.style.left = `${clampedX}px`;
+      el.style.top = `${clampedY}px`;
     } else {
       el.style.left = '94px';
       el.style.top = '6px';
@@ -277,14 +290,23 @@ export class QuickTradeWidget {
       pipPosition: 2,
       tickSize: 0.01,
     };
-    entry = { el, cell, spec: defaultSpec };
+    entry = { el, cell, spec: defaultSpec, specEpoch: 1 };
     this.cellWidgets.set(cell.id, entry);
     this.renderWidget(entry);
 
     // Asynchronously resolve true broker symbol spec and re-render with accurate step
+    const initEpoch = entry.specEpoch;
+    const initSym = cell.symbol;
     this.getSymbolSpecForCell(cell).then((spec) => {
-      if (entry) {
+      if (entry && entry.specEpoch === initEpoch && entry.cell.symbol === initSym && entry.el.isConnected) {
         entry.spec = spec;
+        const activeEl = document.activeElement;
+        if (activeEl && entry.el.contains(activeEl) && activeEl.classList.contains('input-lots')) {
+          const input = activeEl as HTMLInputElement;
+          input.step = String(spec.stepVolume || 0.01);
+          input.min = String(spec.minVolume || 0.01);
+          return;
+        }
         this.renderWidget(entry);
       }
     });
@@ -382,18 +404,25 @@ export class QuickTradeWidget {
     });
   }
 
-  private toggleInstantExecution(): void {
-    this.prefs.instantExecution = !this.prefs.instantExecution;
+  public setInstantExecution(enabled: boolean): void {
+    const next = Boolean(enabled);
+    if (this.prefs.instantExecution === next) return;
+    this.prefs.instantExecution = next;
     savePrefs(this.prefs);
     document.querySelectorAll('.omni-quick-trade-widget .btn-instant-toggle').forEach((btn) => {
-      btn.classList.toggle('active', this.prefs.instantExecution);
+      btn.classList.toggle('active', next);
+      btn.setAttribute('aria-pressed', next ? 'true' : 'false');
       btn.setAttribute(
         'title',
-        this.prefs.instantExecution
+        next
           ? 'One-Click Trading is ON (instant execution)'
-          : 'One-Click Trading is OFF (orders require confirmation)'
+          : 'One-Click Trading is OFF (orders require confirmation)',
       );
     });
+  }
+
+  private toggleInstantExecution(): void {
+    this.setInstantExecution(!this.prefs.instantExecution);
     this.toast(
       this.prefs.instantExecution
         ? '⚡ One-Click Trading enabled (instant execution)'
@@ -653,10 +682,16 @@ export class QuickTradeWidget {
         });
       };
 
-      const onPointerUp = (upEv: PointerEvent) => {
+      const onCleanup = () => {
         handle.style.cursor = 'grab';
         window.removeEventListener('pointermove', onPointerMove);
         window.removeEventListener('pointerup', onPointerUp);
+        window.removeEventListener('pointercancel', onCleanup);
+        window.removeEventListener('blur', onCleanup);
+      };
+
+      const onPointerUp = (upEv: PointerEvent) => {
+        onCleanup();
 
         const dx = upEv.clientX - startX;
         const dy = upEv.clientY - startY;
@@ -672,6 +707,8 @@ export class QuickTradeWidget {
 
       window.addEventListener('pointermove', onPointerMove);
       window.addEventListener('pointerup', onPointerUp);
+      window.addEventListener('pointercancel', onCleanup);
+      window.addEventListener('blur', onCleanup);
     });
   }
 

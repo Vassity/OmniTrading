@@ -72,6 +72,7 @@ export class CtClient {
   private pending = new Map<string, Pending>();
   private listeners = new Set<(msg: CtEnvelope) => void>();
   private closeListeners = new Set<(info: CtCloseInfo) => void>();
+  private reconnectListeners = new Set<() => void>();
   private heartbeat: number | null = null;
   private localClose = false;
   private lastSeenAt = 0;
@@ -87,7 +88,7 @@ export class CtClient {
    * Connect through the local helper. Resolves only after the helper has
    * authenticated the cTrader app and the selected account upstream.
    */
-  async connectProxy(handle: string): Promise<void> {
+  async connectProxy(handle: string, isReconnect = false): Promise<void> {
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -158,6 +159,15 @@ export class CtClient {
 
     if (this.ws !== ws) return;
     this.reconnectAttempts = 0;
+    if (isReconnect) {
+      for (const listener of this.reconnectListeners) {
+        try {
+          listener();
+        } catch (err) {
+          console.error('[ctrader] reconnect listener failed', err);
+        }
+      }
+    }
 
     ws.onmessage = (event) => {
       if (this.ws !== ws) return;
@@ -194,7 +204,7 @@ export class CtClient {
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
       if (this.localClose || this.connected) return;
-      void this.connectProxy(handle).catch((err) => {
+      void this.connectProxy(handle, true).catch((err) => {
         console.warn('[ctrader] Reconnect attempt failed:', err?.message || err);
         this.scheduleReconnect();
       });
@@ -213,6 +223,11 @@ export class CtClient {
   onClose(listener: (info: CtCloseInfo) => void): () => void {
     this.closeListeners.add(listener);
     return () => this.closeListeners.delete(listener);
+  }
+
+  onReconnect(listener: () => void): () => void {
+    this.reconnectListeners.add(listener);
+    return () => this.reconnectListeners.delete(listener);
   }
 
   close(): void {

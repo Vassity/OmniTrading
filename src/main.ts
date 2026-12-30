@@ -86,7 +86,7 @@ import * as api from './api';
 import { loadPrefs, savePrefs } from './config';
 import { escapeHtml } from './utils/html';
 import { readStringStorage, writeJsonStorage, writeStringStorage } from './utils/storage';
-import { normalizeSymbol } from './utils/symbol';
+import { normalizeSymbol, estimateSpread } from './utils/symbol';
 import { normalizeTimeframeInput, parseTimeframeUnit } from './utils/timeframe';
 
 const PERSIST_KEY = 'omni-workspace';
@@ -267,7 +267,7 @@ function initSideMenuBar(): void {
         iconSvg: '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg>',
         run: () => {
           if (!workspace) return;
-          const isMax = (workspace as any).maximizedId != null;
+          const isMax = workspace.maximizedCell != null;
           if (isMax) {
             (workspace as any).maximizeCell(null);
             showToast('Restored multi-chart layout');
@@ -451,11 +451,10 @@ try {
       const price =
         ctx.pointer?.price ??
         (activeCell as any)?._lastCrossPrice ??
-        (window as any)._lastCrosshairPrice ??
-        activeChart.getVisibleRange()?.to;
+        (window as any)._lastCrosshairPrice;
 
-      if (!price || isNaN(price)) {
-        showToast('Could not detect price at cursor');
+      if (!Number.isFinite(price) || price <= 0) {
+        showToast('Move the cursor over the chart to detect a price for the alert');
         return;
       }
 
@@ -726,7 +725,7 @@ function attachCellControls(ws: VelaWorkspace): void {
       const maxBtn = document.createElement('button');
       maxBtn.type = 'button';
       maxBtn.className = 'vela-corner-btn max-btn';
-      const isMax = (ws as any).maximizedId === cell.id;
+      const isMax = ws.maximizedCell === cell.id;
       maxBtn.title = isMax ? 'Restore Grid (ESC)' : 'Maximize Chart (ESC)';
       maxBtn.innerHTML = isMax
         ? '<svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2v4H2M10 2v4h4M14 10h-4v4M2 10h4v4"/></svg>'
@@ -734,7 +733,7 @@ function attachCellControls(ws: VelaWorkspace): void {
       maxBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         const targetId = bar?.dataset.cellId || cell.id;
-        const currentlyMax = (ws as any).maximizedId === targetId;
+        const currentlyMax = ws.maximizedCell === targetId;
         if (currentlyMax) {
           (ws as any).maximizeCell(null);
           showToast('Restored multi-chart layout');
@@ -766,7 +765,7 @@ function attachCellControls(ws: VelaWorkspace): void {
       if (cornerBadge) cornerBadge.dataset.cellId = cell.id;
       const maxBtn = bar.querySelector('.max-btn') as HTMLElement | null;
       if (maxBtn) {
-        const isMax = (ws as any).maximizedId === cell.id;
+        const isMax = ws.maximizedCell === cell.id;
         maxBtn.classList.toggle('active', isMax);
         maxBtn.title = isMax ? 'Restore Grid (ESC)' : 'Maximize Chart (ESC)';
         maxBtn.innerHTML = isMax
@@ -780,7 +779,7 @@ function attachCellControls(ws: VelaWorkspace): void {
     // Toggle max button & close button visibility based on cell count
     const maxBtn = bar.querySelector('.max-btn') as HTMLElement | null;
     if (maxBtn) {
-      maxBtn.style.display = (cells.length > 1 || (ws as any).maximizedId != null) ? 'inline-flex' : 'none';
+      maxBtn.style.display = (cells.length > 1 || ws.maximizedCell != null) ? 'inline-flex' : 'none';
     }
     const closeBtn = bar.querySelector('.close-btn') as HTMLElement | null;
     if (closeBtn) {
@@ -847,6 +846,20 @@ export function debouncedAutoSaveWorkspace(ws?: VelaWorkspace | null, delayMs = 
 
 (window as any).__omniAutoSave = () => autoSaveWorkspace(workspace);
 (window as any).__omniDebouncedAutoSave = (delayMs?: number) => debouncedAutoSaveWorkspace(workspace, delayMs);
+(window as any).__omniGetActiveMarket = () => ({
+  symbol: workspace?.active?.symbol,
+  timeframe: workspace?.active?.timeframe,
+});
+(window as any).__omniApplyTemplateMarket = (tpl: { rememberSymbol?: boolean; rememberInterval?: boolean; symbol?: string; timeframe?: string }) => {
+  const active = workspace?.active;
+  if (!active || !tpl) return;
+  if (tpl.rememberSymbol && tpl.symbol) {
+    try { active.setSymbol(tpl.symbol); } catch {}
+  }
+  if (tpl.rememberInterval && tpl.timeframe) {
+    try { active.setTimeframe(tpl.timeframe); } catch {}
+  }
+};
 (window as any).__duplicateIndicator = (id: string) => {
   if (workspace && id) duplicateIndicator(workspace, id, showToast);
 };
@@ -1043,14 +1056,19 @@ function initWorkspaceFeatures(ws: VelaWorkspace): void {
     if (!cell || (cell as any)._configured) return;
     (cell as any)._configured = true;
 
-    // Track crosshair price
+    // Track crosshair price (Vela exposes onCrosshairMove on chart.renderer)
     try {
-      cell.chart.onCrosshairMove?.((e: any) => {
-        if (e && typeof e.price === 'number') {
+      const onCross = (e: any) => {
+        if (e && typeof e.price === 'number' && Number.isFinite(e.price) && e.price > 0) {
           cell._lastCrossPrice = e.price;
           (window as any)._lastCrosshairPrice = e.price;
         }
-      });
+      };
+      if (typeof cell.chart?.renderer?.onCrosshairMove === 'function') {
+        cell.chart.renderer.onCrosshairMove(onCross);
+      } else if (typeof cell.chart?.onCrosshairMove === 'function') {
+        cell.chart.onCrosshairMove(onCross);
+      }
     } catch {}
 
     // Auto-save listeners on chart changes (debounced to eliminate frame drops & drag lag)
@@ -1065,9 +1083,8 @@ function initWorkspaceFeatures(ws: VelaWorkspace): void {
       cell.chart?.on?.('drawing:created', () => debouncedAutoSaveWorkspace(ws));
       cell.chart?.on?.('drawing:edited', () => debouncedAutoSaveWorkspace(ws));
       cell.chart?.on?.('drawing:removed', () => debouncedAutoSaveWorkspace(ws));
-      cell.chart?.on?.('indicator:add', () => debouncedAutoSaveWorkspace(ws));
-      cell.chart?.on?.('indicator:remove', () => debouncedAutoSaveWorkspace(ws));
-      cell.chart?.on?.('indicator:change', () => debouncedAutoSaveWorkspace(ws));
+      cell.chart?.on?.('indicator:added', () => debouncedAutoSaveWorkspace(ws));
+      cell.chart?.on?.('indicator:removed', () => debouncedAutoSaveWorkspace(ws));
       cell.chart?.on?.('theme:changed', () => debouncedAutoSaveWorkspace(ws));
     } catch {}
 
@@ -1138,7 +1155,7 @@ function initWorkspaceFeatures(ws: VelaWorkspace): void {
     'keydown',
     (e: KeyboardEvent) => {
       if (e.key === 'Escape' || e.key === 'Esc') {
-        if ((ws as any).maximizedId != null) {
+        if (ws.maximizedCell != null) {
           (ws as any).maximizeCell(null);
           showToast('Restored multi-chart layout');
           e.preventDefault();
@@ -1182,6 +1199,27 @@ function initWorkspaceFeatures(ws: VelaWorkspace): void {
   };
   window.addEventListener('vela:price-tick', onPriceTick, { signal: wsAbort.signal });
   window.addEventListener('omni:price-tick', onPriceTick, { signal: wsAbort.signal });
+  window.addEventListener(
+    'vela:trading-settings-updated',
+    (e: Event) => {
+      const tr = (e as CustomEvent).detail;
+      if (!tr || typeof tr !== 'object') return;
+      if (typeof tr.buySellButtons === 'boolean') {
+        if (tr.buySellButtons) quickTrade.show();
+        else quickTrade.hide();
+      }
+      if (typeof tr.oneClickTrading === 'boolean') {
+        quickTrade.setInstantExecution(tr.oneClickTrading);
+      }
+      if (typeof tr.orderPositionAlignment === 'string') {
+        const align = tr.orderPositionAlignment.toLowerCase();
+        if (align === 'left' || align === 'center' || align === 'middle' || align === 'right') {
+          chartPositionsOverlay.setTagAlignment(align === 'center' ? 'middle' : (align as 'left' | 'middle' | 'right'));
+        }
+      }
+    },
+    { signal: wsAbort.signal },
+  );
 
   updateTopbarAlertBadge();
   initAlertsWorkspaceWiring(ws);
@@ -1217,7 +1255,7 @@ function initWorkspaceFeatures(ws: VelaWorkspace): void {
         if (lastPriceByCell.get(cellKey) === curPrice) return;
         lastPriceByCell.set(cellKey, curPrice);
 
-        const spread = curPrice * 0.00015;
+        const spread = estimateSpread(sym, curPrice);
         const bid = curPrice - spread / 2;
         const ask = curPrice + spread / 2;
 
@@ -1598,14 +1636,15 @@ document.addEventListener('keydown', (event) => {
     if (activeChart && activeCell) {
       const price =
         (activeCell as any)?._lastCrossPrice ??
-        (window as any)._lastCrosshairPrice ??
-        activeChart.getVisibleRange()?.to;
-      if (price && !isNaN(price)) {
+        (window as any)._lastCrosshairPrice;
+      if (Number.isFinite(price) && price > 0) {
         const symbol = activeCell.symbol || DEFAULT_SYMBOL;
         const drawing = createOmniAlertDrawing(activeChart, symbol, price);
         addAlert(symbol, price, price, drawing?.id, activeCell.id);
         playOmniAlertSound();
         showToast(`Alert set on ${symbol} at ${price.toFixed(5)} (Alt+A)`);
+      } else {
+        showToast('Move the cursor over the chart to set an alert price');
       }
     }
     return;
@@ -1619,14 +1658,15 @@ document.addEventListener('keydown', (event) => {
     if (activeChart && activeCell) {
       const price =
         (activeCell as any)?._lastCrossPrice ??
-        (window as any)._lastCrosshairPrice ??
-        activeChart.getVisibleRange()?.to;
-      if (price && !isNaN(price)) {
+        (window as any)._lastCrosshairPrice;
+      if (Number.isFinite(price) && price > 0) {
         activeChart.drawings.add('hline', {
           anchors: [{ time: Date.now(), price }],
           style: { lineColor: '#ffffff', lineWidth: 1, lineStyle: 'solid' },
         });
         showToast(`Horizontal line at ${price.toFixed(5)} (Alt+H)`);
+      } else {
+        showToast('Move the cursor over the chart to place a horizontal line');
       }
     }
     return;

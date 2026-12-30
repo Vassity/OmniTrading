@@ -33,8 +33,8 @@ export const BUILTIN_TEMPLATES: ChartTemplate[] = [
         wickDownColor: '#ef4444',
       },
       grid: {
-        horizontal: { visible: false },
-        vertical: { visible: false },
+        horzLines: { visible: false },
+        vertLines: { visible: false },
       },
     },
   },
@@ -55,8 +55,8 @@ export const BUILTIN_TEMPLATES: ChartTemplate[] = [
         wickDownColor: '#ff4d4f',
       },
       grid: {
-        horizontal: { visible: true, color: 'rgba(255, 255, 255, 0.04)' },
-        vertical: { visible: true, color: 'rgba(255, 255, 255, 0.04)' },
+        horzLines: { visible: true, color: 'rgba(255, 255, 255, 0.04)' },
+        vertLines: { visible: true, color: 'rgba(255, 255, 255, 0.04)' },
       },
     },
   },
@@ -77,8 +77,8 @@ export const BUILTIN_TEMPLATES: ChartTemplate[] = [
         wickDownColor: '#dc2626',
       },
       grid: {
-        horizontal: { visible: true, color: '#f1f5f9' },
-        vertical: { visible: true, color: '#f1f5f9' },
+        horzLines: { visible: true, color: '#f1f5f9' },
+        vertLines: { visible: true, color: '#f1f5f9' },
       },
     },
   },
@@ -88,8 +88,8 @@ export const BUILTIN_TEMPLATES: ChartTemplate[] = [
     config: {
       series: { spacing: 0.6, style: 'footprint' },
       grid: {
-        horizontal: { visible: false },
-        vertical: { visible: false },
+        horzLines: { visible: false },
+        vertLines: { visible: false },
       },
     },
   },
@@ -104,10 +104,16 @@ function isTemplateArray(value: unknown): value is ChartTemplate[] {
 
 export function getChartTemplates(): ChartTemplate[] {
   const userTemplates = readJsonStorage<ChartTemplate[]>(TEMPLATES_KEY, [], isTemplateArray);
-  return [...BUILTIN_TEMPLATES, ...userTemplates];
+  const builtinNames = new Set(BUILTIN_TEMPLATES.map((b) => b.name.toLowerCase()));
+  const filteredUsers = userTemplates.filter((u) => !builtinNames.has(u.name.toLowerCase()));
+  return [...BUILTIN_TEMPLATES, ...filteredUsers];
 }
 
 export function saveUserTemplate(template: ChartTemplate): void {
+  const builtinNames = new Set(BUILTIN_TEMPLATES.map((b) => b.name.toLowerCase()));
+  if (builtinNames.has(template.name.toLowerCase())) {
+    throw new Error(`"${template.name}" is a built-in template name. Please choose another name.`);
+  }
   const list = readJsonStorage<ChartTemplate[]>(TEMPLATES_KEY, [], isTemplateArray);
   const filtered = list.filter((t) => t.name.toLowerCase() !== template.name.toLowerCase());
   filtered.push(template);
@@ -123,7 +129,11 @@ export function deleteUserTemplate(name: string): void {
 /**
  * Open "Save template as" modal dialog
  */
-export function openSaveChartTemplateModal(currentConfig: any, onSaved?: (name: string) => void): void {
+export function openSaveChartTemplateModal(
+  currentConfig: any,
+  onSaved?: (name: string) => void,
+  marketContext?: { symbol?: string; timeframe?: string },
+): void {
   const backdrop = document.createElement('div');
   backdrop.className = 'omni-overlay omni-modal';
 
@@ -141,6 +151,7 @@ export function openSaveChartTemplateModal(currentConfig: any, onSaved?: (name: 
       <div class="omni-field">
         <label for="vela-template-name-input" class="omni-field-label">Name</label>
         <input id="vela-template-name-input" type="text" class="omni-input input-name" placeholder="e.g. Clean View" style="width: 100%;" />
+        <div class="tpl-error" role="alert" style="font-size: 11px; color: var(--omni-neg); min-height: 14px;"></div>
       </div>
 
       <div class="omni-rows" style="margin-top: 4px;">
@@ -197,18 +208,28 @@ export function openSaveChartTemplateModal(currentConfig: any, onSaved?: (name: 
 
   btnSave.onclick = () => {
     const name = inputName.value.trim();
+    const errEl = modal.querySelector('.tpl-error') as HTMLElement | null;
     if (!name) {
       inputName.focus();
       inputName.style.borderColor = '#ef4444';
       return;
     }
 
-    saveUserTemplate({
-      name,
-      config: currentConfig,
-      rememberSymbol: chkSymbol.checked,
-      rememberInterval: chkInterval.checked,
-    });
+    const activeMarket = marketContext ?? (window as any).__omniGetActiveMarket?.() ?? {};
+    try {
+      saveUserTemplate({
+        name,
+        config: currentConfig,
+        rememberSymbol: chkSymbol.checked,
+        rememberInterval: chkInterval.checked,
+        ...(chkSymbol.checked && activeMarket.symbol ? { symbol: String(activeMarket.symbol) } : {}),
+        ...(chkInterval.checked && activeMarket.timeframe ? { timeframe: String(activeMarket.timeframe) } : {}),
+      });
+    } catch (err: any) {
+      if (errEl) errEl.textContent = err?.message || 'Could not save template.';
+      inputName.focus();
+      return;
+    }
 
     close();
     onSaved?.(name);
